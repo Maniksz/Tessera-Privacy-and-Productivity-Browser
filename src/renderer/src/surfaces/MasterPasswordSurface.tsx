@@ -139,7 +139,7 @@ export function MasterPasswordSurface({
 
         {problem !== null && (
           <p className="prompt__problem" role="alert">
-            {t(PROBLEMS[problem])}
+            {t(PROBLEMS[problem], { min: presentation.minLength })}
           </p>
         )}
 

@@ -180,3 +180,16 @@ describe('a click right after the window regains focus', () => {
     expect(remove).toHaveBeenCalledWith('focus', expect.any(Function))
   })
 })
+
+describe('what the dialogue says', () => {
+  it('names the site and the thing it wants, not the placeholders', () => {
+    installBridge()
+    render(<PermissionSurface presentation={presentation()} />)
+    const dialogue = document.body.textContent
+    const asked = label('permission.asking')
+      .replace('{origin}', 'https://example.com')
+      .replace('{subject}', label('permission.subject.geolocation'))
+    expect(dialogue).toContain(asked)
+    expect(dialogue).not.toMatch(/\{\w+\}/)
+  })
+})
