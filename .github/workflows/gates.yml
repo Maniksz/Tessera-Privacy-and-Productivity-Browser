@@ -56,11 +56,6 @@ jobs:
       # being quietly rewritten into dependencies nobody reviewed.
       - run: pnpm install --frozen-lockfile
 
-      # The `electron` package has no install script; whoever requires it first downloads the binary. Left
-      # to the tests, that was several processes unpacking into the same directory at once, and scenarios
-      # ran into their time limit while they waited. Here it happens once, before anything needs it.
-      - run: pnpm exec install-electron
-
       # `build` is `typecheck && electron-vite build`, so this is the type check too. It runs before the
       # tests on purpose: the bundle budgets and the preload checks in `tests/architecture.test.ts` read
       # `out/`, and in CI a missing or stale `out/` fails them rather than skipping.
