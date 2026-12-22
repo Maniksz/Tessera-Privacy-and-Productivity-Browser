@@ -177,6 +177,7 @@ export class MasterPasswordPrompt {
     if (status.unreadable) return 'unreadable'
     if (!vaultHasMasterPassword(status.protection)) {
       const outcome = await this.#vault.unlock('')
+      if (outcome === 'locked') return 'cancelled'
       return outcome === 'unreadable' ? 'unreadable' : 'unlocked'
     }
     return this.#ask<UnlockRequestOutcome>(host, 'unlock')
@@ -467,6 +468,12 @@ export class MasterPasswordPrompt {
       }
       if (outcome === 'unreadable') {
         this.#finish(pending, 'unreadable')
+        return
+      }
+      if (outcome === 'locked') {
+        // The vault was locked in the meantime, by a closed window as a rule. Nothing was opened, and
+        // asking again would put the question back in front of somebody who has just locked it.
+        this.#finish(pending, 'cancelled')
         return
       }
       // `unlocked` and `not-protected` both mean the document is open, which is what was asked.
