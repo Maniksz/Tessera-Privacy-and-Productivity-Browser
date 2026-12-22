@@ -53,6 +53,17 @@ const alias = {
 // A hanging test is a failing test; without this a bad `await` stalls CI.
 const testTimeout = 10_000
 
+/**
+ * Shared by both projects: keeps `import 'electron'` from downloading the browser.
+ *
+ * Outside Electron the package is a function call that returns the path of the executable, and since it has
+ * no install script it downloads and unpacks that executable on the first import. After a fresh install
+ * several workers did so at once, into the same folder, and whichever lost failed its file with "Electron
+ * failed to install correctly". No test starts the executable, so none needs it: with this variable set the
+ * package answers with a path below the given folder and looks no further.
+ */
+const env = { ELECTRON_OVERRIDE_DIST_PATH: resolve(projectRoot, 'node_modules/electron/dist') }
+
 export default defineConfig({
   test: {
     projects: [
@@ -74,6 +85,7 @@ export default defineConfig({
           // Step definitions must be registered before any feature runs.
           setupFiles: ['tests/features/steps/index.ts'],
           environment: 'node',
+          env,
           testTimeout
         }
       },
@@ -103,6 +115,7 @@ export default defineConfig({
           // What each renderer's entry does before its first render; the file says why.
           setupFiles: ['tests/components/setup.ts'],
           environment: 'happy-dom',
+          env,
           testTimeout
         }
       }
