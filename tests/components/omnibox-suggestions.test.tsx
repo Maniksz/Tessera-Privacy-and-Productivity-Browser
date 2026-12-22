@@ -328,3 +328,36 @@ describe('a press on a row, with the field losing focus to the layer', () => {
     })
   })
 })
+
+describe('the caret in a new tab and a new window', () => {
+  const home: TabState = { ...TAB, id: 'new', url: 'tessera://start/', security: 'internal' }
+  const bar = (tab: TabState | undefined, focusRequest = 0): React.ReactNode => (
+    <Omnibox tab={tab} settings={null} privateMode={false} focusRequest={focusRequest} />
+  )
+  const field = (): HTMLInputElement =>
+    screen.getByRole<HTMLInputElement>('textbox', { name: t('omnibox.placeholder') })
+
+  it('is in the address bar when a window opens on the start page', () => {
+    installBridge()
+    const { rerender } = render(bar(undefined))
+    expect(document.activeElement).not.toBe(field())
+    rerender(bar(home))
+    expect(document.activeElement).toBe(field())
+  })
+
+  it('stays with the page when a window opens on one, the start page visited later included', () => {
+    installBridge()
+    const { rerender } = render(bar(TAB))
+    rerender(bar({ ...TAB, url: home.url }))
+    expect(document.activeElement).not.toBe(field())
+  })
+
+  it('leaves half-typed text behind when a new tab comes to the front', () => {
+    installBridge()
+    const { rerender } = render(bar(TAB))
+    type(field(), 'half typed')
+    rerender(bar(home, 1))
+    expect(document.activeElement).toBe(field())
+    expect(field().value).toBe('')
+  })
+})

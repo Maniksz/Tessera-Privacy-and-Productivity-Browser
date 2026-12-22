@@ -165,8 +165,8 @@ export function PermissionSurface({
 
   const site = presentation.origin
   const request = t('permission.asking', {
-    site,
-    permission: t(SUBJECT_LABELS[presentation.subject])
+    origin: site,
+    subject: t(SUBJECT_LABELS[presentation.subject])
   })
 
   return (

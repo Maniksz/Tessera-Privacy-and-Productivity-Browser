@@ -1,7 +1,7 @@
 import type { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import { defaultSettings, type SettingsSnapshot } from '@shared/settings/definitions.js'
-import { captureWindow, discardingSessionRecorder } from '@shared/session/model.js'
+import { captureWindow } from '@shared/session/model.js'
 import { discardingFaviconCache } from '@shared/favicons/model.js'
 import { discardingThumbnailCapturer } from '@shared/thumbnails/model.js'
 import { UNSAVED_INPUT_CHANNEL } from '@shared/session/unload-policy.js'
@@ -111,6 +111,10 @@ const electron = await vi.hoisted(async () => {
       return Promise.resolve()
     }
     setZoomFactor(): void {}
+    focused = 0
+    focus(): void {
+      this.focused += 1
+    }
     loadURL(url: string): Promise<void> {
       this.loaded.push(url)
       return Promise.resolve()
@@ -756,7 +760,10 @@ const wiring: TabWiring = {
   thumbnailSettleDelayMs: 0
 }
 
-function realTab(settings: Partial<SettingsSnapshot> = {}): {
+function realTab(
+  settings: Partial<SettingsSnapshot> = {},
+  options: { addressBarFirst?: boolean } = {}
+): {
   tab: Tab
   calls: ReturnType<typeof callbacks>
 } {
@@ -766,7 +773,8 @@ function realTab(settings: Partial<SettingsSnapshot> = {}): {
     session: {} as unknown as ConstructorParameters<typeof Tab>[0]['session'],
     getSettings: () => ({ ...defaultSettings(), ...settings }),
     callbacks: calls,
-    wiring
+    wiring,
+    ...options
   })
   return { tab, calls }
 }
@@ -818,7 +826,7 @@ function closeHost(tabs: Tab[]): CloseContractHost & { finished: string[] } {
       finished.push(tabId)
     },
     closeWindow: () => undefined,
-    sessionSlot: discardingSessionRecorder,
+    held: [],
     shutdown: { begun: false },
     after: () => () => undefined
   }
@@ -1178,5 +1186,27 @@ describe('a permission request from a restored view', () => {
       'allow-once'
     )
     await expect(answer).resolves.toBe(true)
+  })
+})
+
+describe('the keyboard in a new tab', () => {
+  const focusesOnNavigation = (tab: Tab): unknown =>
+    (tab.view as unknown as FakeView).options.webPreferences['focusOnNavigation']
+
+  it('stays with the address bar for the first page and goes to the page asked for next', () => {
+    const { tab } = realTab({}, { addressBarFirst: true })
+    expect(focusesOnNavigation(tab)).toBe(false)
+    tab.loadUrl('tessera://start/')
+    expect(contentsOf(tab).focused).toBe(0)
+    tab.loadUrl('https://a.example/')
+    expect(contentsOf(tab).focused).toBe(1)
+  })
+
+  it('is left to Electron for every other tab', () => {
+    const { tab } = realTab()
+    expect(focusesOnNavigation(tab)).toBe(true)
+    tab.loadUrl('https://a.example/')
+    tab.loadUrl('https://b.example/')
+    expect(contentsOf(tab).focused).toBe(0)
   })
 })

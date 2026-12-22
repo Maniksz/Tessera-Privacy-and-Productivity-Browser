@@ -1131,7 +1131,7 @@ async function main(): Promise<void> {
     // Off or refused says what an empty plan says — no tab came back — so the same call answers it: that
     // empties the stored arrangements alongside the group memberships (R8).
     applySessionRestore([], restoreHost)
-    windows.createWindow({ privateMode: false }).createTab({})
+    windows.createWindow({ privateMode: false }).openNewTab()
   } else {
     applySessionRestore(plan.windows, restoreHost)
   }
@@ -1190,7 +1190,7 @@ async function main(): Promise<void> {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      windows?.createWindow({ privateMode: false }).createTab({})
+      windows?.createWindow({ privateMode: false }).openNewTab()
     }
   })
 
