@@ -353,6 +353,73 @@ describe('a window closing', () => {
   })
 })
 
+describe('a slot held while its window closes', () => {
+  const tabIds = (document: SessionDocument): string[][] =>
+    document.windows.map((window) => window.tabs.map((tab) => tab.id))
+
+  it('keeps what it had when the window closes, whatever was recorded in between', async () => {
+    const { store, filePath } = await openStore()
+    const only = store.recorderFor('normal')
+    only.record(live('tab-1'))
+    only.hold()
+    only.record(live('tab-1', { tabs: [] }))
+    only.close()
+    await store.flush()
+
+    const document = await stored(filePath)
+    expect(tabIds(document)).toEqual([['tab-1']])
+    expect(document.windows[0]?.open).toBe(false)
+  })
+
+  it('takes the latest state on release, and follows the window again', async () => {
+    const { store, filePath } = await openStore()
+    const only = store.recorderFor('normal')
+    only.record(live('tab-1'))
+    only.hold()
+    only.record(live('tab-2'))
+    only.record(live('tab-3'))
+    await store.flush()
+    expect(tabIds(await stored(filePath))).toEqual([['tab-1']])
+
+    only.release()
+    await store.flush()
+    expect(tabIds(await stored(filePath))).toEqual([['tab-3']])
+
+    only.record(live('tab-4'))
+    await store.flush()
+    expect(tabIds(await stored(filePath))).toEqual([['tab-4']])
+  })
+
+  it('writes on release only what was recorded during that hold', async () => {
+    const { store, filePath } = await openStore()
+    const only = store.recorderFor('normal')
+    only.record(live('tab-1'))
+    only.hold()
+    only.record(live('tab-2'))
+    only.release()
+    only.record(live('tab-3'))
+    only.hold()
+    only.release()
+    await store.flush()
+
+    expect(tabIds(await stored(filePath))).toEqual([['tab-3']])
+  })
+
+  it('holds one window and no other', async () => {
+    const { store, filePath } = await openStore()
+    const first = store.recorderFor('normal')
+    const second = store.recorderFor('normal')
+    first.record(live('tab-1'))
+    second.record(live('tab-2'))
+    first.hold()
+    first.record(live('tab-3'))
+    second.record(live('tab-4'))
+    await store.flush()
+
+    expect(tabIds(await stored(filePath))).toEqual([['tab-1'], ['tab-4']])
+  })
+})
+
 describe('a run beginning', () => {
   it("hands the previous run's windows over and then clears them", async () => {
     /*

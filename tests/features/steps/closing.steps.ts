@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { expect } from 'vitest'
 import { Given, Then, When } from 'quickpickle'
 import type { CloseContract, UnloadPrompt } from '@main/browser/unload-guard.js'
+import { discardingSessionRecorder } from '@shared/session/model.js'
 import { scope } from './world.js'
 
 /**
@@ -166,6 +167,7 @@ Given('a window whose tabs are {string}', async (state: unknown, list: string) =
       window.order = window.order.filter((id) => id !== tabId)
     },
     closeWindow: () => window.requestClose(),
+    sessionSlot: discardingSessionRecorder,
     shutdown: new ShutdownSilence({ app: quit, updater: new EventEmitter() })
   })
   for (const name of window.order) window.contract.track(name)

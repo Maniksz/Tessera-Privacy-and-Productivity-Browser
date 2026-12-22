@@ -449,7 +449,7 @@ describe('the tile helpers', () => {
 })
 
 describe('the recorder a private window is handed', () => {
-  it('accepts both calls and holds nothing', () => {
+  it('accepts every call and keeps nothing', () => {
     /*
       No slot is allocated for it either, which is the second half of the requirement: a
       recorder that wrote an empty slot would store no addresses and still put the number
@@ -472,6 +472,8 @@ describe('the recorder a private window is handed', () => {
           }
         ]
       })
+      discardingSessionRecorder.hold()
+      discardingSessionRecorder.release()
       discardingSessionRecorder.close()
     }).not.toThrow()
   })

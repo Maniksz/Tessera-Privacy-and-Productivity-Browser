@@ -5,7 +5,13 @@ import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BaseWindow } from 'electron'
 import { SessionStore } from '@main/data/SessionStore.js'
-import type { CapturedWindow, SessionDocument } from '@shared/session/model.js'
+import {
+  discardingSessionRecorder,
+  type CapturedWindow,
+  type SessionDocument,
+  type SessionRecorder
+} from '@shared/session/model.js'
+import type { LayoutId } from '@shared/split/layout.js'
 import { HOME_URL } from '@shared/url/omnibox.js'
 import {
   CloseContract,
@@ -223,11 +229,17 @@ class WindowHarness {
   /** Whatever the window does after a tab has finished closing; the session's broadcast, in one test. */
   onFinish: () => void = () => undefined
   readonly contract: CloseContract
+  readonly #sessionSlot: SessionRecorder
   #closeHandlers: Array<(...args: unknown[]) => void> = []
   #opened = 0
 
-  constructor(tabs: FakeTab[] = [], shutdown: { begun: boolean } = { begun: false }) {
+  constructor(
+    tabs: FakeTab[] = [],
+    shutdown: { begun: boolean } = { begun: false },
+    sessionSlot: SessionRecorder = discardingSessionRecorder
+  ) {
     this.shutdown = shutdown
+    this.#sessionSlot = sessionSlot
     this.contract = new CloseContract({
       on: (event, handler) => {
         this.calls.push(`on(${event})`)
@@ -255,6 +267,7 @@ class WindowHarness {
         // Electron asks again, and this time the contract must let it through.
         if (!this.requestWindowClose().defaultPrevented) this.#teardown()
       },
+      sessionSlot,
       shutdown: this.shutdown,
       after: this.clock.after
     })
@@ -292,6 +305,8 @@ class WindowHarness {
     this.contract.dispose()
     for (const tab of this.tabs.values()) tab.contents.close()
     this.tabs.clear()
+    // Last, as in `BrowserWindowController`'s `closed`: by now every broadcast of the closing has run.
+    this.#sessionSlot.close()
   }
 
   /** `BrowserWindowController.destroy()` and every quit: straight to `closed`, no `close` first. */
@@ -956,6 +971,216 @@ describe('closing a window', () => {
   })
 })
 
+/**
+ * The saved session while a window closes (U10 met R11 here, and the session lost).
+ *
+ * A closing window loses its tabs one at a time, and every one that goes sets off a broadcast round that
+ * records the window as it then is. `forgetWindow` keeps the last window's slot on purpose, because closing it
+ * is how a session ends on Windows and Linux — but it runs on `closed`, by which time there was nothing left
+ * in the slot to keep. The store and its file are the real ones; the window records after every tab, which is
+ * what the broadcast amounts to when the pages answer slowly enough for each round to run.
+ */
+describe('the saved session while a window closes', () => {
+  async function openSession(): Promise<{
+    store: SessionStore
+    saved: () => Promise<SessionDocument>
+  }> {
+    const dir = await mkdtemp(join(tmpdir(), 'tessera-window-close-'))
+    const filePath = join(dir, 'session.json')
+    let slots = 0
+    const store = await SessionStore.open({
+      filePath,
+      debounceMs: 0,
+      generateId: () => `slot${String((slots += 1))}`
+    })
+    return {
+      store,
+      saved: async () => {
+        await store.flush()
+        return JSON.parse(await readFile(filePath, 'utf8')) as SessionDocument
+      }
+    }
+  }
+
+  /** A window that records itself like the real one: tiles by strip position, and one tile fewer per tab gone. */
+  function recordingWindow(
+    slot: SessionRecorder,
+    tabs: FakeTab[],
+    tiled = false
+  ): { window: WindowHarness; record: () => void } {
+    const window = new WindowHarness(tabs, { begun: false }, slot)
+    const layouts: LayoutId[] = ['1x1', '1x1', '1x2', '1+2', '2x2']
+    const record = (): void => {
+      const layout = tiled ? (layouts[window.order.length] ?? '2x2') : '1x1'
+      slot.record({
+        layout,
+        fractions: layout === '1x1' ? {} : { v: 0.7 },
+        activeTile: 0,
+        arrangementId: layout === '1x1' ? null : 'view-1',
+        tabs: window.order.map((id, index) => ({
+          id,
+          url: window.tab(id).contents.url,
+          pendingInput: null,
+          title: id,
+          pinned: false,
+          tileIndex: tiled || index === 0 ? index : null,
+          zoomPercent: null
+        }))
+      })
+    }
+    window.onFinish = record
+    record()
+    return { window, record }
+  }
+
+  const pages = (...ids: string[]): FakeTab[] =>
+    ids.map((id) => fakeTab(id, `https://${id}.example/`))
+
+  function answerAll(...tabs: FakeTab[]): void {
+    for (const tab of tabs) tab.contents.answer()
+  }
+
+  const tabIds = (document: SessionDocument): string[][] =>
+    document.windows.map((window) => window.tabs.map((tab) => tab.id))
+
+  it('keeps every tab of the last window, although they close one by one', async () => {
+    const { store, saved } = await openSession()
+    const tabs = pages('a', 'b', 'c')
+    const { window } = recordingWindow(store.recorderFor('normal'), tabs)
+
+    window.requestWindowClose()
+    answerAll(...tabs)
+
+    expect(window.windowClosed).toBe(true)
+    const document = await saved()
+    expect(tabIds(document)).toEqual([['a', 'b', 'c']])
+    expect(document.windows[0]?.open).toBe(false)
+  })
+
+  it('has every tab in the file while the window is still closing', async () => {
+    // A browser killed while a page is being waited on comes back with the window as the user left it.
+    const { store, saved } = await openSession()
+    const tabs = pages('a', 'b', 'c')
+    const { window } = recordingWindow(store.recorderFor('normal'), tabs)
+
+    window.requestWindowClose()
+    answerAll(tabs[0]!, tabs[1]!)
+
+    expect(window.windowClosed).toBe(false)
+    expect(tabIds(await saved())).toEqual([['a', 'b', 'c']])
+  })
+
+  it('drops the second-to-last window and leaves the other as it is', async () => {
+    const { store, saved } = await openSession()
+    const closing = pages('a', 'b', 'c')
+    const { window } = recordingWindow(store.recorderFor('normal'), closing)
+    const other = recordingWindow(store.recorderFor('normal'), pages('d', 'e'))
+
+    window.requestWindowClose()
+    closing[0]!.contents.answer()
+    // The other window goes on being recorded while this one waits on its pages.
+    other.window.add(fakeTab('f', 'https://f.example/'))
+    other.record()
+    answerAll(...closing)
+
+    const document = await saved()
+    expect(tabIds(document)).toEqual([['d', 'e', 'f']])
+    expect(document.windows[0]?.open).toBe(true)
+  })
+
+  it('keeps the last window whole after another one closed before it', async () => {
+    const { store, saved } = await openSession()
+    const first = pages('a', 'b')
+    const last = pages('c', 'd', 'e')
+    const one = recordingWindow(store.recorderFor('normal'), first)
+    const two = recordingWindow(store.recorderFor('normal'), last)
+
+    // Both at once, as "close all windows" on a taskbar asks for it, their pages answering in turn.
+    one.window.requestWindowClose()
+    two.window.requestWindowClose()
+    answerAll(last[0]!, ...first, ...last)
+
+    expect(two.window.windowClosed).toBe(true)
+    expect(tabIds(await saved())).toEqual([['c', 'd', 'e']])
+  })
+
+  it('records what is left when the user stays at the second tab, and goes on recording', async () => {
+    const { store, saved } = await openSession()
+    const tabs = pages('a', 'b', 'c')
+    tabs[1]!.contents.objects = true
+    const { window, record } = recordingWindow(store.recorderFor('normal'), tabs)
+    window.answers = ['stay', 'leave']
+
+    window.requestWindowClose()
+    answerAll(...tabs)
+
+    expect(window.windowClosed).toBe(false)
+    const stayed = await saved()
+    expect(tabIds(stayed)).toEqual([['b', 'c']])
+    expect(stayed.windows[0]?.open).toBe(true)
+
+    const added = window.add(fakeTab('d', 'https://d.example/'))
+    record()
+    expect(tabIds(await saved())).toEqual([['b', 'c', 'd']])
+
+    // A second attempt holds again, on what the window has by then.
+    window.requestWindowClose()
+    answerAll(tabs[1]!, tabs[2]!, added)
+    expect(window.windowClosed).toBe(true)
+    expect(tabIds(await saved())).toEqual([['b', 'c', 'd']])
+  })
+
+  it('changes nothing in the file when the user stays at the first tab', async () => {
+    const { store, saved } = await openSession()
+    const tabs = pages('a', 'b')
+    tabs[0]!.contents.objects = true
+    const { window } = recordingWindow(store.recorderFor('normal'), tabs)
+    const before = await saved()
+
+    window.requestWindowClose()
+    answerAll(...tabs)
+
+    expect(await saved()).toEqual(before)
+  })
+
+  it('keeps the tiles, the dividers and the tiled view the window had', async () => {
+    const { store, saved } = await openSession()
+    const tabs = pages('a', 'b', 'c', 'd')
+    const { window } = recordingWindow(store.recorderFor('normal'), tabs, true)
+
+    window.requestWindowClose()
+    answerAll(...tabs)
+
+    const slot = (await saved()).windows[0]
+    expect(slot).toMatchObject({ open: false, layout: '2x2', arrangementId: 'view-1' })
+    expect(slot?.fractions).toMatchObject({ v: 0.7 })
+    expect(slot?.tabs.map((tab) => [tab.id, tab.tileIndex])).toEqual([
+      ['a', 0],
+      ['b', 1],
+      ['c', 2],
+      ['d', 3]
+    ])
+  })
+
+  it('leaves the last normal window whole and no trace of a private one', async () => {
+    const { store, saved } = await openSession()
+    const secret = pages('secret-1', 'secret-2')
+    const tabs = pages('a', 'b')
+    const incognito = recordingWindow(store.recorderFor('private'), secret)
+    const { window } = recordingWindow(store.recorderFor('normal'), tabs)
+
+    window.requestWindowClose()
+    answerAll(...tabs)
+    // The private window outlives it, and is no reason to drop the slot.
+    expect(tabIds(await saved())).toEqual([['a', 'b']])
+
+    incognito.window.requestWindowClose()
+    answerAll(...secret)
+    expect(incognito.window.windowClosed).toBe(true)
+    expect(tabIds(await saved())).toEqual([['a', 'b']])
+  })
+})
+
 // --- quitting ----------------------------------------------------------------------------------------------
 
 describe('quitting', () => {
@@ -1111,7 +1336,8 @@ describe('the guard on one page', () => {
         activateTab: () => undefined,
         confirm: () => true,
         finish: (tabId) => finished.push(tabId),
-        closeWindow: () => undefined
+        closeWindow: () => undefined,
+        sessionSlot: discardingSessionRecorder
       })
       contract.track('stuck')
 

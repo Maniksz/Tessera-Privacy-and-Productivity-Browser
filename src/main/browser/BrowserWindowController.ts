@@ -295,7 +295,8 @@ export class BrowserWindowController implements PermissionHost {
       confirm: (prompt) =>
         askToLeave(this.window, prompt, this.getSettings()['appearance.uiLanguage']),
       finish: (tabId, closed) => this.#finishClose(tabId, closed),
-      closeWindow: () => this.window.close()
+      closeWindow: () => this.window.close(),
+      sessionSlot: options.sessionSlot
     })
     this.#discards = new TabDiscards<Tab>({
       tab: (tabId) => this.#tabs.get(tabId),
