@@ -13,6 +13,7 @@ import {
   type BlockerMenuDeps
 } from '@main/menu/blocker-menu-items.js'
 import type { UserRule } from '@shared/filters/user-rules.js'
+import { resolveOmniboxInput } from '@shared/url/omnibox.js'
 
 /**
  * What a right-click offers, and what it must not offer.
@@ -234,6 +235,79 @@ describe('what each item actually does', () => {
     expect(onBlockElement).toHaveBeenCalledTimes(1)
     expect(onInspect).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('an address that came out of the page', () => {
+  /*
+    Both items make the *core* load something, and `navigation-policy.ts` judges only what a page does by
+    itself — so the menu is the last place that can tell a web address from a local file.
+  */
+  const openLinkItem = 'Open link in new tab'
+
+  /** Where "Search for …" ends up: the click, then the resolver `navigateFromInput` hands the text to. */
+  function searchDestination(selectionText: string): string | null {
+    const onSearchFor = vi.fn<(text: string) => void>()
+    const items = pageContextMenuTemplate(
+      pageMenu({ target: target({ selectionText }), onSearchFor })
+    )
+    click(items, labels(items).find((text) => text.startsWith('Search for')) ?? '')
+    const input = onSearchFor.mock.calls[0]?.[0] ?? ''
+    return resolveOmniboxInput(input, { engine: 'duckduckgo', customUrl: '' })
+  }
+
+  const refused = [
+    'file:///tmp/page.html',
+    'FILE:///tmp/page.html',
+    'file://server/share/page.html',
+    'tessera://settings',
+    'javascript:alert(1)',
+    'data:text/html,<p>x',
+    'about:blank',
+    'view-source:file:///tmp/page.html'
+  ]
+
+  it.each([...refused, '\\\\server\\share\\page.html', '//server/share/page.html'])(
+    'searches for a selected %s instead of opening it',
+    (text) => {
+      expect(searchDestination(text)).toBe(`https://duckduckgo.com/?q=${encodeURIComponent(text)}`)
+    }
+  )
+
+  it('is not talked round by whitespace a parser drops', () => {
+    // The no-break space and the byte order mark are trimmed by the classifier and not by `new URL`.
+    for (const text of [
+      '  file:///tmp/page.html\n',
+      'file:\n///tmp/page.html',
+      '\u00a0file:///tmp/page.html',
+      '\ufefffile:///tmp/page.html'
+    ]) {
+      expect(searchDestination(text), JSON.stringify(text)).toMatch(/^https:\/\/duckduckgo\.com\//)
+    }
+  })
+
+  it.each([
+    ['https://other.example/x', 'https://other.example/x'],
+    ['http://other.example/x', 'http://other.example/x'],
+    ['other.example/x', 'https://other.example/x'],
+    ['localhost:5173', 'https://localhost:5173']
+  ])('still opens a selected %s', (text, address) => {
+    expect(searchDestination(text)).toBe(address)
+  })
+
+  it.each([...refused, 'nonsense'])('does not offer to open a link to %s', (linkUrl) => {
+    const items = labels(pageContextMenuTemplate(pageMenu({ target: target({ linkUrl }) })))
+    expect(items).not.toContain(openLinkItem)
+    // Copying loads nothing, and it is how somebody finds out where such a link points.
+    expect(items).toContain('Copy link address')
+  })
+
+  it.each(['https://other.example/x', 'http://other.example/x'])(
+    'still offers to open a link to %s',
+    (linkUrl) => {
+      const items = labels(pageContextMenuTemplate(pageMenu({ target: target({ linkUrl }) })))
+      expect(items).toContain(openLinkItem)
+    }
+  )
 })
 
 describe('what a right-click was probably for', () => {
