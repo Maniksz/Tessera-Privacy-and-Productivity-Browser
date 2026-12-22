@@ -2,18 +2,17 @@ import { contextBridge, ipcRenderer } from 'electron'
 import {
   COSMETIC_GENERIC_CHANNEL,
   COSMETIC_SPECIFIC_CHANNEL,
+  FeatureSurvey,
   PROCEDURAL_CHANNEL,
+  RESURVEY_CHANNEL,
   SCRIPTLET_CHANNEL,
   asCosmeticStyles,
   asProceduralSelectors,
-  asScriptletCalls,
-  sameFeatures,
-  surveyFeatures
+  asScriptletCalls
 } from '@shared/filters/injection.js'
 import { applyProceduralRules, type MatchableDocument } from '@shared/filters/procedural-match.js'
 import type { ProceduralSelector } from '@shared/filters/procedural.js'
 import { runScriptlets } from '@shared/filters/scriptlet-runtime.js'
-import type { DocumentFeatures } from '@shared/filters/features.js'
 
 /**
  * Puts the blocker's hiding rules into the page.
@@ -220,12 +219,22 @@ function installSpecificStyles(): void {
  *
  * There are tens of thousands of selectors that apply to every site. Sending them all would be
  * megabytes of CSS per document, so the page says which class, id and tag names it actually uses and
- * gets back only what could match. A single-page application keeps building itself, so this repeats —
- * but only when the survey has genuinely changed, which on a busy page is a small fraction of the
- * mutation bursts.
+ * gets back only what could match.
+ *
+ * ## Why it goes on watching, and what it reads when something changes
+ *
+ * A page keeps building itself: a feed appends rows, a player inserts its advert minutes after loading.
+ * Looking once would miss all of that. But the whole document is read only the first time. After that a
+ * burst costs what it added — the new elements with everything inside them, and the elements whose class
+ * or id changed. Reading everything again was four walks a second over a page with a live chat, for as
+ * long as it was open, beside the video the user is watching.
  */
 function installGenericStyles(): void {
-  let reported: DocumentFeatures | null = null
+  let survey = new FeatureSurvey()
+  /** Put into the document since the last look: read with everything inside them. */
+  const added = new Set<Element>()
+  /** Given another class or id since the last look: read alone. */
+  const renamed = new Set<Element>()
   let timer: ReturnType<typeof setTimeout> | null = null
 
   ipcRenderer.on(COSMETIC_GENERIC_CHANNEL, (_event, payload: unknown) => {
@@ -233,37 +242,49 @@ function installGenericStyles(): void {
     if (css !== null) appendStyles(css)
   })
 
-  const survey = (): void => {
-    timer = null
-    let features: DocumentFeatures
+  const report = (elements: Iterable<Element>): void => {
     try {
-      features = surveyFeatures(document.querySelectorAll('*'))
+      const features = survey.take(elements)
+      if (features !== null) ipcRenderer.send(COSMETIC_GENERIC_CHANNEL, documentUrl(), features)
     } catch {
-      // A document torn down mid-survey. Nothing to report and nothing to fix.
-      return
-    }
-    // Almost every burst introduces no new name. Comparing here turns a channel call per burst into one
-    // per genuinely new class — the difference between a few calls and thousands on a chat page.
-    if (reported !== null && sameFeatures(reported, features)) return
-    reported = features
-    try {
-      ipcRenderer.send(COSMETIC_GENERIC_CHANNEL, documentUrl(), features)
-    } catch {
-      // Same reading as above: no responder means nothing is hidden.
+      // A document torn down mid-survey, or no responder. Nothing is hidden, and nothing to fix.
     }
   }
 
-  const schedule = (): void => {
-    if (timer !== null) return
-    timer = setTimeout(survey, SURVEY_DEBOUNCE_MS)
+  // The core could not answer an earlier report and can now. See `RESURVEY_CHANNEL`.
+  ipcRenderer.on(RESURVEY_CHANNEL, () => {
+    survey = new FeatureSurvey()
+    report(document.querySelectorAll('*'))
+  })
+
+  const reportChanges = (): void => {
+    timer = null
+    report(changedElements(added, renamed))
+    added.clear()
+    renamed.clear()
+  }
+
+  const note = (records: readonly MutationRecord[]): void => {
+    for (const { type, target, addedNodes } of records) {
+      if (type === 'attributes') renamed.add(target as Element)
+      else {
+        for (const node of addedNodes) {
+          // By type rather than `instanceof`, which is false for a node made in another frame.
+          if (node.nodeType === Node.ELEMENT_NODE) added.add(node as Element)
+        }
+      }
+    }
+    // Text and removals bring no new name, so they start no timer.
+    if (timer !== null || added.size + renamed.size === 0) return
+    timer = setTimeout(reportChanges, SURVEY_DEBOUNCE_MS)
   }
 
   const observe = (): void => {
-    survey()
+    report(document.querySelectorAll('*'))
     const root = earlyDocument.documentElement
     if (root === null) return
     try {
-      new MutationObserver(schedule).observe(root, {
+      new MutationObserver(note).observe(root, {
         childList: true,
         subtree: true,
         attributes: true,
@@ -279,6 +300,29 @@ function installGenericStyles(): void {
   } else {
     observe()
   }
+}
+
+/**
+ * The elements a burst of changes calls for, each branch once.
+ *
+ * What has left the document again is skipped: a chat drops its oldest line for every new one. And a branch
+ * built up in place arrives as one record per level, so a root already read as part of another is passed
+ * over — without that, a tree added from the outside in is read once per level.
+ */
+function* changedElements(
+  added: ReadonlySet<Element>,
+  renamed: ReadonlySet<Element>
+): Generator<Element> {
+  const read = new Set<Element>()
+  for (const root of added) {
+    if (!root.isConnected || read.has(root)) continue
+    yield root
+    for (const element of root.querySelectorAll('*')) {
+      read.add(element)
+      yield element
+    }
+  }
+  for (const element of renamed) if (element.isConnected) yield element
 }
 
 /**

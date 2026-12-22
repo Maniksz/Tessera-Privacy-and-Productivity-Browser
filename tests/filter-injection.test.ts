@@ -7,7 +7,11 @@ import { UserRuleStore } from '@main/data/UserRuleStore.js'
 import { CosmeticInjector } from '@main/privacy/CosmeticInjector.js'
 import { FilterEngine } from '@main/privacy/FilterEngine.js'
 import type { DocumentFeatures } from '@shared/filters/features.js'
-import { COSMETIC_SPECIFIC_CHANNEL } from '@shared/filters/injection.js'
+import {
+  COSMETIC_GENERIC_CHANNEL,
+  COSMETIC_SPECIFIC_CHANNEL,
+  RESURVEY_CHANNEL
+} from '@shared/filters/injection.js'
 import { cosmeticRuleFor } from '@shared/filters/picker.js'
 import { viewStylesheet } from '@shared/filters/preview-styles.js'
 import { defaultSettings, type SettingsSnapshot } from '@shared/settings/definitions.js'
@@ -533,6 +537,15 @@ class FakeView {
     return event.returnValue
   }
 
+  /** A page saying which class names it has not mentioned before. */
+  report(classes: readonly string[], url = this.url): void {
+    this.#emit('ipc-message', {}, COSMETIC_GENERIC_CHANNEL, url, { classes, ids: [], tags: [] })
+  }
+
+  sentOn(channel: string): unknown[] {
+    return this.sent.filter((entry) => entry.channel === channel).map((entry) => entry.payload)
+  }
+
   destroy(): void {
     this.#destroyed = true
     this.#emit('destroyed')
@@ -553,15 +566,19 @@ function injectorFor(
   options: {
     settings?: Partial<SettingsSnapshot>
     sessionStyles?: (id: number) => string | null
+    engine?: FilterEngine
+    /** The settings object itself, for a test that changes them while a page is open. */
+    live?: SettingsSnapshot
   } = {}
 ): CosmeticInjector {
-  const engine = engineFor()
-  const settings = { ...defaultSettings(), ...options.settings }
+  const engine = options.engine ?? engineFor()
+  const settings = options.live ?? { ...defaultSettings(), ...options.settings }
   const sessionStyles = options.sessionStyles
   const injector = new CosmeticInjector({
     getSettings: () => settings,
     stylesFor: (documentUrl) => engine.cosmeticStylesFor(documentUrl),
     openFeed: (documentUrl) => engine.openCosmeticFeed(documentUrl),
+    hasRules: () => engine.cosmeticRuleCount > 0,
     scriptletsFor: () => [],
     proceduralFor: () => [],
     ...(sessionStyles === undefined
@@ -754,6 +771,7 @@ describe('a private window’s own rules, through the store the core uses', () =
       getSettings: () => settings,
       stylesFor: (documentUrl) => engine.cosmeticStylesFor(documentUrl),
       openFeed: (documentUrl) => engine.openCosmeticFeed(documentUrl),
+      hasRules: () => true,
       scriptletsFor: () => [],
       proceduralFor: () => [],
       sessionStylesFor: (contents) =>
@@ -831,5 +849,70 @@ describe('a private window’s own rules, through the store the core uses', () =
     expect(firstTab.lastStyles()).toBe(HOST_STYLES)
     expect(laterTab.lastStyles()).toBe(HOST_STYLES)
     expect(laterTab.ask()).toBe(HOST_STYLES)
+  })
+})
+
+/**
+ * A page reports each name once, so an answer the core could not give has to be asked for again.
+ *
+ * Without that, switching the blocker back on over an open page would hide only what the page adds from
+ * then on: everything it had reported in the meantime went unanswered, and it never repeats itself.
+ */
+describe('a survey the core could not answer', () => {
+  const RULES = '##.sponsored'
+  const emptyEngine = (): FilterEngine =>
+    new FilterEngine({ lists: [], getSettings: () => defaultSettings() })
+
+  beforeEach(() => {
+    electronApp.reset()
+  })
+
+  it.each<[string, Partial<SettingsSnapshot>]>([
+    ['switched off', { 'privacy.blockerEnabled': false }],
+    ['off for this site', { 'privacy.blockerOffForSites': ['example.com'] }]
+  ])('is asked for again once the blocker is no longer %s', (_name, off) => {
+    const engine = emptyEngine()
+    engine.replaceLists([RULES])
+    // Changed in place below, the way the settings store changes under the injector.
+    const live: SettingsSnapshot = { ...defaultSettings(), ...off }
+    injectorFor({ engine, live })
+    const view = viewOn()
+
+    view.report(['sponsored'])
+    expect(view.sent).toEqual([])
+
+    Object.assign(live, defaultSettings())
+    view.report(['another'])
+    expect(view.sentOn(RESURVEY_CHANNEL)).toHaveLength(1)
+
+    // What the page does next: everything it contains, from the start.
+    view.report(['sponsored', 'another'])
+    expect(view.sentOn(COSMETIC_GENERIC_CHANNEL).join('')).toContain('.sponsored')
+    expect(view.sentOn(RESURVEY_CHANNEL)).toHaveLength(1)
+  })
+
+  it('is asked for again once the lists have been compiled', () => {
+    const engine = emptyEngine()
+    injectorFor({ engine })
+    const view = viewOn()
+    view.report(['sponsored'])
+
+    engine.replaceLists([RULES])
+    view.report(['another'])
+    expect(view.sentOn(RESURVEY_CHANNEL)).toHaveLength(1)
+    view.report(['sponsored', 'another'])
+    expect(view.sentOn(COSMETIC_GENERIC_CHANNEL).join('')).toContain('.sponsored')
+  })
+
+  it('is not asked for while the answers are complete, nor from another view', () => {
+    const engine = emptyEngine()
+    injectorFor({ engine })
+    viewOn(DOCUMENT, 2).report(['sponsored'])
+    engine.replaceLists([RULES])
+
+    const view = viewOn()
+    view.report(['sponsored'])
+    view.report(['another'])
+    expect(view.sentOn(RESURVEY_CHANNEL)).toEqual([])
   })
 })

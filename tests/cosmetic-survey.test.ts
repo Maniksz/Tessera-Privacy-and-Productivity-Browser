@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import type { DocumentFeatures } from '@shared/filters/features.js'
 import {
+  FeatureSurvey,
+  MAX_REMEMBERED_FEATURES,
   MAX_REPORTED_FEATURES,
   asCosmeticStyles,
   asDocumentFeatures,
   injectableDocumentUrl,
-  sameFeatures,
-  surveyFeatures,
   type SurveyedElement
 } from '@shared/filters/injection.js'
 
@@ -26,114 +27,112 @@ function element(overrides: Partial<SurveyedElement> = {}): SurveyedElement {
   return { tagName: 'DIV', id: '', classList: [], ...overrides }
 }
 
-describe('surveying a document', () => {
+/** One report from a survey that has seen nothing yet. */
+function firstReport(elements: readonly SurveyedElement[]): DocumentFeatures | null {
+  return new FeatureSurvey().take(elements)
+}
+
+describe('surveying elements', () => {
   it('lower-cases tag names, because a selector is written in lower case', () => {
-    // `document.querySelectorAll` reports `DIV` in an HTML document and `div` in an XHTML one. An index
-    // keyed on the reported case would miss every selector on one of the two.
-    expect(surveyFeatures([element({ tagName: 'DIV' })]).tags).toEqual(['div'])
+    expect(firstReport([element({ tagName: 'DIV' })])?.tags).toEqual(['div'])
   })
 
-  it('leaves ids and classes exactly as written, because CSS matching is case-sensitive there', () => {
-    const features = surveyFeatures([element({ id: 'Masthead', classList: ['AdSlot'] })])
-    expect(features.ids).toEqual(['Masthead'])
-    expect(features.classes).toEqual(['AdSlot'])
+  it('keeps class and id case, because those are case-sensitive in the page', () => {
+    const features = firstReport([element({ id: 'Masthead', classList: ['AdSlot'] })])
+    expect(features?.ids).toEqual(['Masthead'])
+    expect(features?.classes).toEqual(['AdSlot'])
   })
 
-  it('deduplicates', () => {
-    // A page with a thousand `<li class="row">` must report one name, not a thousand.
-    const features = surveyFeatures([
-      element({ classList: ['row'] }),
-      element({ classList: ['row'] }),
-      element({ classList: ['row', 'row'] })
+  it('reports each name once, however many elements carry it', () => {
+    const features = firstReport([
+      element({ classList: ['card', 'ad'] }),
+      element({ classList: ['card'] })
     ])
-    expect(features.classes).toEqual(['row'])
-    expect(features.tags).toEqual(['div'])
+    expect(features).toEqual({ classes: ['card', 'ad'], ids: [], tags: ['div'] })
   })
 
-  it('drops empty names', () => {
-    /*
-      `class=""` yields one, and every element without an id yields one. A key of `""` would look up the
-      empty-string entry in the engine's index — and if such an entry ever existed, the page would be
-      served whatever selectors it held. A whole-page hide from a missing attribute.
-    */
-    const features = surveyFeatures([element({ id: '', classList: ['', 'real'], tagName: '' })])
-    expect(features.ids).toEqual([])
-    expect(features.classes).toEqual(['real'])
-    expect(features.tags).toEqual([])
+  it('drops empty names, which would key a rule for the whole page', () => {
+    expect(firstReport([element({ id: '', classList: ['', 'real'], tagName: '' })])).toEqual({
+      classes: ['real'],
+      ids: [],
+      tags: []
+    })
   })
 
-  it('reports several kinds from one element', () => {
-    const features = surveyFeatures([
-      element({ tagName: 'SECTION', id: 'promo', classList: ['ad', 'wide'] })
-    ])
-    expect(features).toEqual({ classes: ['ad', 'wide'], ids: ['promo'], tags: ['section'] })
+  it('ignores an id that is not text, which a form with a field named "id" has', () => {
+    // `form.id` is then the field itself. In the report it could not cross the process boundary, and
+    // the whole report was lost with it.
+    const form = element({ tagName: 'FORM', id: { tagName: 'INPUT' }, classList: ['login'] })
+    expect(firstReport([form])).toEqual({ classes: ['login'], ids: [], tags: ['form'] })
   })
 
-  it('handles an empty document', () => {
-    expect(surveyFeatures([])).toEqual({ classes: [], ids: [], tags: [] })
+  it('passes over an element whose fields hide its own properties, and keeps the rest', () => {
+    // The same trick with a field named "tagName" or "classList".
+    const field = { tagName: 'INPUT' }
+    const form = { tagName: field, id: 'login', classList: field } as unknown as SurveyedElement
+    expect(firstReport([form, element({ classList: ['ad'] })])).toEqual({
+      classes: ['ad'],
+      ids: ['login'],
+      tags: ['div']
+    })
   })
 
-  it('caps each kind, so a report cannot exceed the document that produced it', () => {
-    /*
-      A bound rather than trust. A page can hold a hundred thousand elements, and this crosses a process
-      boundary. What a cap costs is the *generic* rules for a page's rarest names; the host-specific ones
-      are unaffected, because they never depend on the survey.
-    */
-    const many = Array.from({ length: MAX_REPORTED_FEATURES + 50 }, (_value, index) =>
-      element({ id: `id-${index}`, classList: [`class-${index}`] })
-    )
-    const features = surveyFeatures(many)
-    expect(features.ids).toHaveLength(MAX_REPORTED_FEATURES)
-    expect(features.classes).toHaveLength(MAX_REPORTED_FEATURES)
-  })
-
-  it('keeps the first names it saw when it caps', () => {
-    // Elements near the top of a document are a page's chrome and its advert slots. Truncating from the
-    // end keeps those and drops whatever a long tail of generated names produced.
-    const many = Array.from({ length: MAX_REPORTED_FEATURES + 5 }, (_value, index) =>
-      element({ classList: [`class-${index}`] })
-    )
-    expect(surveyFeatures(many).classes[0]).toBe('class-0')
+  it('has nothing to report for nothing', () => {
+    expect(firstReport([])).toBeNull()
   })
 })
 
-describe('deciding whether to ask again', () => {
-  const features = (classes: string[]): ReturnType<typeof surveyFeatures> =>
-    surveyFeatures(classes.map((name) => element({ classList: [name] })))
-
-  it('sees an identical survey as identical', () => {
-    /*
-      The check that makes a mutation observer affordable. An advert carousel rotating or a chat appending
-      messages fires constantly and introduces no new class — without this, each burst would be a channel
-      call and a lookup over fifty thousand selectors.
-    */
-    expect(sameFeatures(features(['a', 'b']), features(['a', 'b']))).toBe(true)
+describe('reporting only what is new', () => {
+  it('stays silent when a chat appends another message of the same kind', () => {
+    const survey = new FeatureSurvey()
+    const message = element({ classList: ['chat-line'] })
+    survey.take([message])
+    expect(survey.take([message])).toBeNull()
   })
 
-  it('sees a new name as different', () => {
-    expect(sameFeatures(features(['a']), features(['a', 'b']))).toBe(false)
+  it('leaves out everything it has reported before', () => {
+    const survey = new FeatureSurvey()
+    survey.take([element({ classList: ['a'], id: 'one' })])
+    expect(survey.take([element({ classList: ['a', 'b'], id: 'one' })])).toEqual({
+      classes: ['b'],
+      ids: [],
+      tags: []
+    })
   })
 
-  it('sees a removed name as different', () => {
-    expect(sameFeatures(features(['a', 'b']), features(['a']))).toBe(false)
+  it('tells the three kinds apart, so a class does not hide an id of the same name', () => {
+    const survey = new FeatureSurvey()
+    survey.take([element({ classList: ['banner'] })])
+    expect(survey.take([element({ id: 'banner' })])?.ids).toEqual(['banner'])
   })
 
-  it('sees a replaced name as different even at the same length', () => {
-    // Comparing sizes alone would call these equal, and the page would never be told about `c`.
-    expect(sameFeatures(features(['a', 'b']), features(['a', 'c']))).toBe(false)
+  it('caps one report and hands over the rest the next time it is seen', () => {
+    const survey = new FeatureSurvey()
+    const many = Array.from({ length: MAX_REPORTED_FEATURES + 50 }, (_value, index) =>
+      element({ id: `id-${index}`, classList: [`class-${index}`] })
+    )
+    const first = survey.take(many)
+    expect(first?.ids).toHaveLength(MAX_REPORTED_FEATURES)
+    expect(first?.classes).toHaveLength(MAX_REPORTED_FEATURES)
+    // Document order is kept, so what is cut is the end of the page.
+    expect(first?.classes[0]).toBe('class-0')
+    expect(survey.take(many)?.ids).toHaveLength(50)
   })
 
-  it('notices a change in ids or tags, not only in classes', () => {
-    const withId = surveyFeatures([element({ id: 'x' })])
-    const withoutId = surveyFeatures([element()])
-    expect(sameFeatures(withId, withoutId)).toBe(false)
-
-    const asSpan = surveyFeatures([element({ tagName: 'SPAN' })])
-    expect(sameFeatures(asSpan, withoutId)).toBe(false)
-  })
-
-  it('treats two empty surveys as identical', () => {
-    expect(sameFeatures(surveyFeatures([]), surveyFeatures([]))).toBe(true)
+  it('still notices a new name after a page has made up ids for hours', () => {
+    // A chat that numbers its messages. The memory has to stay bounded without going deaf.
+    const survey = new FeatureSurvey()
+    const reports = Math.ceil(MAX_REMEMBERED_FEATURES / MAX_REPORTED_FEATURES) + 1
+    for (let report = 0; report < reports; report += 1) {
+      survey.take(
+        Array.from({ length: MAX_REPORTED_FEATURES }, (_value, index) =>
+          element({ id: `message-${report}-${index}` })
+        )
+      )
+    }
+    expect(survey.take([element({ id: 'ad-banner' })])?.ids).toEqual(['ad-banner'])
+    // Forgotten, so reported once more: the core answers a repeat with nothing.
+    expect(survey.take([element({ id: 'message-0-0' })])?.ids).toEqual(['message-0-0'])
   })
 })
 

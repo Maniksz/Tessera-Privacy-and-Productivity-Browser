@@ -3,6 +3,7 @@ import {
   COSMETIC_GENERIC_CHANNEL,
   COSMETIC_SPECIFIC_CHANNEL,
   PROCEDURAL_CHANNEL,
+  RESURVEY_CHANNEL,
   SCRIPTLET_CHANNEL,
   asDocumentFeatures,
   injectableDocumentUrl
@@ -64,6 +65,8 @@ export interface CosmeticInjectorOptions {
   readonly stylesFor: (documentUrl: string) => string | null
   /** An incremental view of the generic selectors. `FilterEngine.openCosmeticFeed`. */
   readonly openFeed: (documentUrl: string) => CosmeticFeedHandle
+  /** Whether any list is compiled. A report before that is answered from an empty engine. */
+  readonly hasRules: () => boolean
   /**
    * The scriptlets for a document. `FilterEngine.scriptletsFor`.
    *
@@ -141,6 +144,11 @@ export class CosmeticInjector {
    * that invariant in a map would be a second place for it to be true.
    */
   readonly #previews = new Map<number, string>()
+  /**
+   * Views with a survey that got no answer, or only the user's own rules: blocker off, site exempt, or
+   * lists not compiled yet. A page reports each name once, so these are asked again (`#genericStyles`).
+   */
+  readonly #unanswered = new Set<number>()
 
   constructor(options: CosmeticInjectorOptions) {
     this.#options = options
@@ -182,6 +190,7 @@ export class CosmeticInjector {
       contents.once('destroyed', () => {
         this.#documents.delete(contents.id)
         this.#previews.delete(contents.id)
+        this.#unanswered.delete(contents.id)
       })
     })
   }
@@ -351,9 +360,20 @@ export class CosmeticInjector {
     reportedUrl: unknown,
     reportedFeatures: unknown
   ): string | null {
-    if (!this.#enabled()) return null
     const url = injectableDocumentUrl(reportedUrl, contents.getURL())
-    if (url === null || this.#exempt(url)) return null
+    if (url === null) return null
+    if (!this.#enabled() || this.#exempt(url)) {
+      this.#unanswered.add(contents.id)
+      return null
+    }
+    if (!this.#options.hasRules()) this.#unanswered.add(contents.id)
+    else if (this.#unanswered.delete(contents.id)) {
+      // This report holds only what is new, so it is dropped for the full one the page sends next. The
+      // feed goes too: one opened before the lists were compiled would answer from the empty engine.
+      this.#documents.delete(contents.id)
+      contents.send(RESURVEY_CHANNEL)
+      return null
+    }
     return this.#documentFor(contents, url).feed.take(asDocumentFeatures(reportedFeatures))
   }
 

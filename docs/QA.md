@@ -65,6 +65,7 @@ Systemauslastung prüfen.
 | 2.6 | In einem Tab in der Entwicklerkonsole `setInterval(() => (document.title = document.visibilityState), 500)` ausführen, dann einen anderen Tab öffnen | Der Titel in der Tab-Leiste wechselt auf `hidden` und beim Zurückkehren auf `visible` |
 | 2.7 | Kachelansicht mit vier Streams weglegen, eine Minute warten, zurückholen | Ton läuft weiter, CPU und GPU sinken; danach zeigen alle vier wieder Bild |
 | 2.8 | Bei vier Streams, einer davon stumm, die Tab-Suche öffnen, 30 Sekunden warten, schließen | Ton läuft weiter; danach laufen alle vier wieder, auch der stumme |
+| 2.9 | Eine Seite mit Endlosliste und Werbung öffnen (zum Beispiel ein Nachrichtenportal), weit nach unten scrollen; danach einen Stream mit Live-Chat 10 Minuten laufen lassen | Nachgeladene Werbeflächen verschwinden wie bisher, der Chat bleibt vollständig |
 
 ### Hardware-Dekodierung verifizieren
 

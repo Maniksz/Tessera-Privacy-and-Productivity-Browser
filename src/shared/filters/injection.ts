@@ -53,6 +53,14 @@ export const COSMETIC_SPECIFIC_CHANNEL = 'tessera:cosmetic-specific'
 export const COSMETIC_GENERIC_CHANNEL = 'tessera:cosmetic-generic'
 
 /**
+ * From the core: report everything again, from the start.
+ *
+ * A page mentions each name once (`FeatureSurvey`). A report that arrives while the blocker is off, or
+ * before the lists are compiled, gets no answer, so the core asks for it again once it has one.
+ */
+export const RESURVEY_CHANNEL = 'tessera:cosmetic-resurvey'
+
+/**
  * Synchronous, at `document-start`: the scriptlets to run in this document.
  *
  * Synchronous for a stronger reason than the specific stylesheet has. A late stylesheet shows an advert
@@ -82,62 +90,74 @@ export const PROCEDURAL_CHANNEL = 'tessera:procedural'
  */
 export const MAX_REPORTED_FEATURES = 2_000
 
-/** A minimal element, so the survey can be tested without a DOM. */
+/**
+ * How many names per kind a page remembers having reported, before it starts over.
+ *
+ * A chat that gives every message its own id would otherwise grow the memory for as long as the tab is
+ * open. Starting over costs a few repeated names, which the core answers with nothing
+ * (`GenericFeatureCursor`); refusing new names at the limit would stop hiding adverts instead.
+ */
+export const MAX_REMEMBERED_FEATURES = 20_000
+
+/**
+ * A minimal element, so the survey can be tested without a DOM.
+ *
+ * `unknown` because the DOM types are wrong about forms: `form.id` is the *field* named "id" when the
+ * form has one, and the same goes for the other two. An element in a report cannot cross the process
+ * boundary, and the send that throws takes every other name in the report with it.
+ */
 export interface SurveyedElement {
-  readonly tagName: string
-  readonly id: string
-  readonly classList: Iterable<string>
+  readonly tagName: unknown
+  readonly id: unknown
+  readonly classList: unknown
 }
 
 /**
- * Turns a document's elements into the three lists the engine indexes generic selectors by.
+ * What one document has told the core about itself, and so what it has not told yet.
  *
- * Deduplicated, lower-cased for tags, and bounded. The order is the order first seen, which matters
- * only for what a bound truncates: elements near the top of the document are the ones most likely to
- * be a page's chrome and its advert slots.
+ * The page hands over the elements that were added or renamed, not the whole document, so this is where
+ * "seen before" lives. The core keeps the same account on its side and never serves a selector twice;
+ * keeping it here as well is what turns a message per mutation burst into one per genuinely new name.
  *
- * Empty strings are dropped rather than reported. `class=""` and an element with no id both yield one,
- * and a selector key of `""` would match the empty-string entry in the engine's index if one ever
- * existed — a whole-page hide from a missing attribute.
+ * Tags are lower-cased, because a selector is. Empty names are dropped: `class=""` and a missing id both
+ * yield one, and a key of `""` could match an empty entry in the index — a whole-page hide from a missing
+ * attribute. The order is the order first seen, which matters only for what the cap on one report cuts.
  */
-export function surveyFeatures(elements: Iterable<SurveyedElement>): DocumentFeatures {
-  const classes = new Set<string>()
-  const ids = new Set<string>()
-  const tags = new Set<string>()
+export class FeatureSurvey {
+  readonly #classes = new Set<string>()
+  readonly #ids = new Set<string>()
+  readonly #tags = new Set<string>()
 
-  for (const element of elements) {
-    const tag = element.tagName.toLowerCase()
-    if (tag !== '' && tags.size < MAX_REPORTED_FEATURES) tags.add(tag)
-    if (element.id !== '' && ids.size < MAX_REPORTED_FEATURES) ids.add(element.id)
-    for (const name of element.classList) {
-      if (name !== '' && classes.size < MAX_REPORTED_FEATURES) classes.add(name)
+  /** The names in these elements that have not been reported, or `null` when there are none. */
+  take(elements: Iterable<SurveyedElement>): DocumentFeatures | null {
+    const classes: string[] = []
+    const ids: string[] = []
+    const tags: string[] = []
+    for (const seen of [this.#classes, this.#ids, this.#tags]) {
+      if (seen.size >= MAX_REMEMBERED_FEATURES) seen.clear()
     }
+
+    for (const element of elements) {
+      const { tagName, id, classList } = element
+      if (typeof tagName === 'string') note(tagName.toLowerCase(), this.#tags, tags)
+      note(id, this.#ids, ids)
+      if (isIterable(classList)) for (const name of classList) note(name, this.#classes, classes)
+    }
+
+    return classes.length + ids.length + tags.length === 0 ? null : { classes, ids, tags }
   }
-
-  return { classes: [...classes], ids: [...ids], tags: [...tags] }
 }
 
-/**
- * Whether two surveys would produce the same answer.
- *
- * The mutation observer fires constantly on a busy page — an advert carousel rotating, a chat widget
- * appending messages — and almost none of those bursts introduce a class the page has not used before.
- * Comparing before asking turns a channel call per burst into a channel call per genuinely new name.
- *
- * Compared by size first: on the common path nothing changed, and that is one integer comparison
- * against three array walks.
- */
-export function sameFeatures(left: DocumentFeatures, right: DocumentFeatures): boolean {
-  return (
-    sameList(left.classes, right.classes) &&
-    sameList(left.ids, right.ids) &&
-    sameList(left.tags, right.tags)
-  )
+/** A name past the cap is not marked as seen, so it is reported when it turns up again. */
+function note(name: unknown, seen: Set<string>, report: string[]): void {
+  if (typeof name !== 'string' || name === '' || seen.has(name)) return
+  if (report.length >= MAX_REPORTED_FEATURES) return
+  seen.add(name)
+  report.push(name)
 }
 
-function sameList(left: readonly string[], right: readonly string[]): boolean {
-  if (left.length !== right.length) return false
-  return left.every((value, index) => value === right[index])
+function isIterable(value: unknown): value is Iterable<unknown> {
+  return typeof value === 'object' && value !== null && Symbol.iterator in value
 }
 
 /** What the core sends back. `null` means "nothing to add", which is the common answer. */

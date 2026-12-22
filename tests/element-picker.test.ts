@@ -897,6 +897,7 @@ describe('a picked rule across rapid reloads', () => {
       getSettings: () => settings,
       stylesFor: (url) => engine.cosmeticStylesFor(url),
       openFeed: (url) => engine.openCosmeticFeed(url),
+      hasRules: () => true,
       scriptletsFor: () => [],
       proceduralFor: () => []
     })
