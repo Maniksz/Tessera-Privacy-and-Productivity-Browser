@@ -177,6 +177,27 @@ describe('the protection a key file describes', () => {
   })
 })
 
+describe('a key that was overwritten', () => {
+  it.each([MASTER, null])('is refused rather than wrapped (master password: %s)', async (word) => {
+    // Thirty-two zero bytes are what a dropped key looks like, never what `newVaultKey` draws. A file
+    // holding them opens with the right password and decrypts nothing.
+    await expect(
+      wrapCheaply({
+        key: new Uint8Array(DOCUMENT_KEY_BYTES),
+        safeStorage: fakeKeystore(),
+        masterPassword: word
+      })
+    ).rejects.toThrow(VaultKeyUnreadableError)
+  })
+
+  it('is refused when it is overwritten while the password is still being stretched', async () => {
+    const key = newVaultKey()
+    const wrapping = wrapCheaply({ key, safeStorage: fakeKeystore(), masterPassword: MASTER })
+    key.fill(0)
+    await expect(wrapping).rejects.toThrow(VaultKeyUnreadableError)
+  })
+})
+
 describe('a fresh vault key', () => {
   it('is as long as the envelope that will seal the document with it', () => {
     expect(newVaultKey()).toHaveLength(DOCUMENT_KEY_BYTES)
