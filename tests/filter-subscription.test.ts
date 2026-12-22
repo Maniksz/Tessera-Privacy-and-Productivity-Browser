@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { FilterListStore } from '@main/privacy/FilterListStore.js'
 import { FilterSubscription } from '@main/privacy/FilterSubscription.js'
 import { defaultSettings, type SettingsSnapshot } from '@shared/settings/definitions.js'
 
@@ -30,6 +31,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(directory, { recursive: true, force: true })
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 function settingsWith(overrides: Partial<SettingsSnapshot>): () => SettingsSnapshot {
@@ -310,6 +312,143 @@ describe('starting up', () => {
   })
 })
 
+describe('how often the lists are compiled', () => {
+  /*
+    A compile is a hundred and more milliseconds on the main process's own thread, and the one that
+    follows startup lands while the first pages load. So it is counted: once for the cache, and again
+    only when there is something different to compile.
+
+    Counted at `replaceLists`, the one door through which list text reaches the engine, and every count
+    is paired with what the engine blocks — skipping a compile that was needed would also be "fewer".
+  */
+  const compilesOf = (subject: FilterSubscription): (() => number) => {
+    const spy = vi.spyOn(subject.engine, 'replaceLists')
+    return () => spy.mock.calls.length
+  }
+
+  /** Leaves the ad list in the cache, as an earlier launch would have. */
+  const seedCache = async (): Promise<void> => {
+    await subscription({}).subject.refresh()
+  }
+
+  const bothBodies = { [AD_URL]: AD_LIST, [TRACKER_URL]: TRACKER_LIST }
+
+  it('compiles once when every cached list is still fresh', async () => {
+    await seedCache()
+    const { subject, asked } = subscription({})
+    const compiles = compilesOf(subject)
+    await subject.start()
+    await subject.whenIdle()
+    expect(asked).toEqual([])
+    expect(compiles()).toBe(1)
+    expect(blocks(subject, 'https://ads.example/a.js')).toBe(true)
+  })
+
+  it('compiles once when the download fails', async () => {
+    await seedCache()
+    const { subject, asked } = subscription({ bodies: {}, maxAgeMs: 0 })
+    const compiles = compilesOf(subject)
+    await subject.start()
+    await subject.whenIdle()
+    expect(asked).toEqual([AD_URL])
+    expect(compiles()).toBe(1)
+    expect(blocks(subject, 'https://ads.example/a.js')).toBe(true)
+  })
+
+  it('compiles again once a list that was not cached has arrived', async () => {
+    await seedCache()
+    const { subject } = subscription({ lists: [AD_URL, TRACKER_URL], bodies: bothBodies })
+    const compiles = compilesOf(subject)
+    await subject.start()
+    await subject.whenIdle()
+    expect(compiles()).toBe(2)
+    expect(blocks(subject, 'https://track.example/t.js')).toBe(true)
+  })
+
+  it('compiles again on the very first launch, when the cache was empty', async () => {
+    // The selection is the same before and after; only the download tells the two compiles apart.
+    const { subject } = subscription({})
+    const compiles = compilesOf(subject)
+    await subject.start()
+    await subject.whenIdle()
+    expect(compiles()).toBe(2)
+    expect(blocks(subject, 'https://ads.example/a.js')).toBe(true)
+  })
+
+  it('compiles again when a list is removed, although nothing is downloaded', async () => {
+    await subscription({ lists: [AD_URL, TRACKER_URL], bodies: bothBodies }).subject.refresh()
+    let lists = [AD_URL, TRACKER_URL]
+    const { fetchList, asked } = fetcherFor(bothBodies)
+    const subject = new FilterSubscription({
+      directory,
+      fetchList,
+      getSettings: () => ({ ...defaultSettings(), 'privacy.blockerLists': lists })
+    })
+    const compiles = compilesOf(subject)
+    await subject.start()
+    await subject.whenIdle()
+    expect(compiles()).toBe(1)
+
+    lists = [AD_URL]
+    subject.onSettingsChanged({ 'privacy.blockerLists': lists })
+    await subject.whenIdle()
+    expect(asked).toEqual([])
+    expect(compiles()).toBe(2)
+    expect(blocks(subject, 'https://track.example/t.js')).toBe(false)
+    expect(blocks(subject, 'https://ads.example/a.js')).toBe(true)
+  })
+
+  it('compiles again when the startup read missed a list that is in the cache', async () => {
+    /*
+      `load` leaves out what it cannot read rather than failing. The refresh then finds the copy fresh
+      and the selection unchanged, so without looking at what was actually compiled, one unlucky read
+      would leave the blocker short of a list until that list expired — for days, and silently.
+    */
+    await seedCache()
+    const { subject, asked } = subscription({})
+    vi.spyOn(FilterListStore.prototype, 'load').mockResolvedValueOnce([])
+    const compiles = compilesOf(subject)
+    await subject.start()
+    await subject.whenIdle()
+    expect(asked).toEqual([])
+    expect(compiles()).toBe(2)
+    expect(blocks(subject, 'https://ads.example/a.js')).toBe(true)
+  })
+
+  it('does not let the startup compile put back rules a refresh has just replaced', async () => {
+    /*
+      A settings change while `start()` is still reading the cache. Unserialised, the refresh compiles
+      the new text first and the startup read then puts the old text over it — which used to be repaired
+      by the compile that always followed, and is not any more. The startup read is held back here so
+      that the refresh would have ample time to overtake it.
+    */
+    await seedCache()
+    const { subject, asked } = subscription({
+      bodies: { [AD_URL]: '||newer.example^\n' },
+      // An hour on from the seeded copy, against a maximum age of half of that: stale exactly once.
+      now: () => Date.now() + 60 * 60 * 1000,
+      maxAgeMs: 30 * 60 * 1000
+    })
+    const load = FilterListStore.prototype.load
+    vi.spyOn(FilterListStore.prototype, 'load').mockImplementationOnce(async function (
+      this: FilterListStore,
+      urls
+    ) {
+      const cached = await load.call(this, urls)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      // The refresh has not begun: it waits its turn, rather than merely happening to be slower.
+      expect(asked).toEqual([])
+      return cached
+    })
+
+    const started = subject.start()
+    subject.onSettingsChanged({ 'privacy.blockerLists': [AD_URL] })
+    await started
+    await subject.whenIdle()
+    expect(blocks(subject, 'https://newer.example/n.js')).toBe(true)
+  })
+})
+
 describe("the user's own rules", () => {
   /*
     Only cosmetic, and that is the design rather than a limitation of these tests.
@@ -324,7 +463,9 @@ describe("the user's own rules", () => {
       directory,
       fetchList,
       getSettings: settingsWith({ 'privacy.blockerLists': [AD_URL] }),
-      userRules: supplier
+      userRules: supplier,
+      // Zero max age, so every refresh fetches and therefore really does rebuild the list half.
+      maxAgeMs: 0
     })
   }
 
