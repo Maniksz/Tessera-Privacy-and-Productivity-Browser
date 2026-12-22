@@ -19,9 +19,24 @@
  */
 
 export interface MediaFetchInit {
-  /** Used for `Range`, which is how an `#EXT-X-BYTERANGE` segment is fetched. */
+  /**
+   * `Range` and `If-Range`, for an `#EXT-X-BYTERANGE` segment and for continuing a broken file, and
+   * `Referer`, which Electron's fetch takes from here as the request's referrer.
+   */
   readonly headers?: Readonly<Record<string, string>>
   readonly signal?: AbortSignal
+}
+
+/** The `Referer` to send to an address, or null for none; see `MediaRegistry.refererSource`. */
+export type RefererSource = (url: string) => string | null
+
+/** That referrer as headers: empty for an address the page sent none to. */
+export function refererHeader(
+  source: RefererSource,
+  url: string
+): Readonly<Record<string, string>> {
+  const referer = source(url)
+  return referer === null ? {} : { Referer: referer }
 }
 
 export type MediaFetcher = (url: string, init?: MediaFetchInit) => Promise<Response>
@@ -57,10 +72,11 @@ export type TextFetchOutcome =
 export async function fetchText(
   fetcher: MediaFetcher,
   url: string,
-  maxBytes: number
+  maxBytes: number,
+  init?: MediaFetchInit
 ): Promise<TextFetchOutcome> {
   try {
-    const response = await fetcher(url)
+    const response = await fetcher(url, init)
     if (!response.ok) return { ok: false, tooLarge: false, detail: `HTTP ${response.status}` }
 
     const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10)

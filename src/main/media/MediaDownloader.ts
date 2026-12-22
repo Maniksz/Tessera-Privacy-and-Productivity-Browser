@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs'
 import { mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises'
-import { parseHlsPlaylist } from '@shared/media/hls.js'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { parseHlsPlaylist, type HlsPlaylist } from '@shared/media/hls.js'
+import { variantsOfMaster } from '@shared/media/master.js'
 import {
   NOT_PROTECTED,
   bestMuxedVariant,
@@ -8,7 +10,8 @@ import {
   type DownloadRefusal,
   type DrmStatus,
   type MediaFinding,
-  type MediaTrack
+  type MediaTrack,
+  type MediaVariant
 } from '@shared/media/model.js'
 import {
   planDownload,
@@ -23,7 +26,22 @@ import {
   downloadDirectoryOf,
   resolveSavePath
 } from '../downloads/target-path.js'
-import { fetchText, messageOf, type MediaFetchInit, type MediaFetcher } from './fetch.js'
+import {
+  fetchText,
+  messageOf,
+  refererHeader,
+  type MediaFetcher,
+  type RefererSource
+} from './fetch.js'
+import {
+  CeilingError,
+  DiskError,
+  WrongBytesError,
+  isTransientStatus,
+  rangeHeaders,
+  writePart,
+  type PartProgress
+} from './part-writer.js'
 
 /**
  * Moving the bytes.
@@ -32,7 +50,8 @@ import { fetchText, messageOf, type MediaFetchInit, type MediaFetcher } from './
  * interface has to say which. `prepare` decides whether a download is possible at
  * all — the answer is a plan or a refusal with a reason, and it touches the network
  * only to read the chosen variant's playlist. `run` executes a plan, and can then
- * fail only for reasons of the world: a segment that 404s, a disk that says no, a
+ * fail only for reasons of the world: a segment that 404s, a server still busy after
+ * every attempt, a disk that says no, a
  * user who pressed stop.
  *
  * What "finished" means per format is decided in `@shared/media/plan.ts`, which is
@@ -63,7 +82,19 @@ export interface MediaDownloaderOptions {
   readonly maxBytes?: number
   readonly maxSegments?: number
   readonly maxManifestBytes?: number
+  /** Defaults to none; `MediaService` passes what the tab's page sent. */
+  readonly refererFor?: RefererSource
+  /** Between two attempts at a part. Injected, so a test does not wait. */
+  readonly wait?: (ms: number, signal: AbortSignal | undefined) => Promise<void>
 }
+
+/**
+ * How long to wait before asking for a part again, and by its length how often.
+ *
+ * One busy answer among nine hundred segments used to cost the whole download. An attempt that got
+ * further than any before starts the count again, so a two-hour file survives more than three drops.
+ */
+export const RETRY_DELAYS_MS: readonly number[] = [500, 2_000, 5_000]
 
 /**
  * Ceilings.
@@ -120,22 +151,6 @@ function refuse(refusal: DownloadRefusal, detail: string): DownloadFailure {
   return { ok: false, refusal, detail }
 }
 
-/** A `Range` header for a segment that is a sub-range, plus the abort signal. */
-function fetchInitFor(part: PlannedSegment, signal: AbortSignal | undefined): MediaFetchInit {
-  const range = part.byteRange
-  const headers =
-    range === null
-      ? undefined
-      : // HTTP ranges are inclusive at both ends, so the last byte is one less than
-        // offset+length. Getting that wrong shifts every subsequent byte, and
-        // nothing reports it — the file simply does not play.
-        { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` }
-  return {
-    ...(headers === undefined ? {} : { headers }),
-    ...(signal === undefined ? {} : { signal })
-  }
-}
-
 /**
  * Read through a function rather than as `signal?.aborted`, and not for taste.
  *
@@ -157,41 +172,17 @@ function refusedAddress(urls: readonly string[]): DownloadFailure | null {
   return null
 }
 
+/** The pause between two attempts, over at once when the user stops the download. */
+async function waitFor(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  try {
+    await sleep(ms, undefined, signal === undefined ? {} : { signal })
+  } catch {
+    // Aborted. The caller looks at the signal next.
+  }
+}
+
 type Reservation =
   { readonly ok: true; readonly target: string; readonly handle: FileHandle } | DownloadFailure
-
-/**
- * Streams a response body through a writer, returning how many bytes went.
- *
- * A reader loop rather than `arrayBuffer()`, because a progressive download is
- * routinely larger than it would be wise to hold in memory. A body of `null` — a
- * `204`, or a server that answered with nothing — takes the buffered path, which
- * for zero bytes costs nothing.
- */
-async function pipeBody(
-  response: Response,
-  write: (chunk: Uint8Array) => Promise<void>
-): Promise<number> {
-  // Annotated rather than inferred: `Response.body` is declared as a bare
-  // `ReadableStream`, whose element type defaults to `any`, and an `any` chunk
-  // would flow straight into the file handle unchecked.
-  const body: ReadableStream<Uint8Array> | null = response.body
-  if (body === null) {
-    const buffered = new Uint8Array(await response.arrayBuffer())
-    await write(buffered)
-    return buffered.byteLength
-  }
-
-  const reader = body.getReader()
-  let total = 0
-  for (;;) {
-    const chunk = await reader.read()
-    if (chunk.done) break
-    await write(chunk.value)
-    total += chunk.value.byteLength
-  }
-  return total
-}
 
 function contentLengthOf(response: Response): number | null {
   const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10)
@@ -210,6 +201,25 @@ function partsOf(plan: DownloadPlan): readonly PlannedSegment[] {
 type HlsChoice =
   { readonly ok: true; readonly playlistUrl: string; readonly track: MediaTrack } | DownloadFailure
 
+type PlaylistRead = { readonly ok: true; readonly playlist: HlsPlaylist } | DownloadFailure
+
+/** The quality `variantId` names, or the best that can be assembled. */
+function chooseVariant(variants: readonly MediaVariant[], variantId: string | null): HlsChoice {
+  const chosen = variantId === null ? bestMuxedVariant(variants) : variantById(variants, variantId)
+  if (chosen === null) {
+    // Two situations, two answers. An unknown id is a caller mistake; no muxed
+    // variant at all is a property of the stream, and what the user needs to
+    // hear about then is the audio, not an id.
+    return variantId === null
+      ? refuse('separate-audio-track', 'every video variant carries video only')
+      : refuse('manifest-unavailable', `no variant ${variantId}`)
+  }
+  if (chosen.url === null) {
+    return refuse('manifest-unavailable', `variant ${chosen.id} has no address of its own`)
+  }
+  return { ok: true, playlistUrl: chosen.url, track: chosen.track }
+}
+
 export class MediaDownloader {
   readonly #fetch: MediaFetcher
   readonly #now: () => number
@@ -218,6 +228,8 @@ export class MediaDownloader {
   readonly #maxBytes: number
   readonly #maxSegments: number
   readonly #maxManifestBytes: number
+  readonly #refererFor: RefererSource
+  readonly #wait: (ms: number, signal: AbortSignal | undefined) => Promise<void>
 
   constructor(options: MediaDownloaderOptions) {
     this.#fetch = options.fetch
@@ -227,6 +239,8 @@ export class MediaDownloader {
     this.#maxBytes = options.maxBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES
     this.#maxSegments = options.maxSegments ?? DEFAULT_MAX_SEGMENTS
     this.#maxManifestBytes = options.maxManifestBytes ?? DEFAULT_MAX_PLAYLIST_BYTES
+    this.#refererFor = options.refererFor ?? (() => null)
+    this.#wait = options.wait ?? waitFor
   }
 
   /**
@@ -255,16 +269,26 @@ export class MediaDownloader {
       return refuse('drm-protected', `${declared.scheme}: ${declared.detail}`)
     }
 
-    const chosen = this.#chooseHlsPlaylist(finding, variantId)
+    let chosen = this.#chooseHlsPlaylist(finding, variantId)
     if (!chosen.ok) return chosen
-    // A variant's address is the master playlist's choice, and is not asked if it names the local network.
-    const refused = refusedAddress([chosen.playlistUrl])
-    if (refused !== null) return refused
+    let read = await this.#readPlaylist(chosen.playlistUrl)
+    if (!read.ok) return read
 
-    const fetched = await fetchText(this.#fetch, chosen.playlistUrl, this.#maxManifestBytes)
-    if (!fetched.ok) return refuse('manifest-unavailable', fetched.detail)
+    /*
+      The finding's own address turned out to be a master playlist: nobody pressed "Show qualities"
+      first, so this is where its variants are seen for the first time. One step and no further. A
+      variant that is itself a master is refused by `planDownload`.
+    */
+    if (read.playlist.kind === 'master' && chosen.playlistUrl === finding.url) {
+      const { drm } = read.playlist
+      if (drm.protected) return refuse('drm-protected', `${drm.scheme}: ${drm.detail}`)
+      chosen = chooseVariant(variantsOfMaster(read.playlist), variantId)
+      if (!chosen.ok) return chosen
+      read = await this.#readPlaylist(chosen.playlistUrl)
+      if (!read.ok) return read
+    }
 
-    const playlist = parseHlsPlaylist(fetched.text, chosen.playlistUrl)
+    const { playlist } = read
     if (playlist.kind === 'media' && playlist.segments.length > this.#maxSegments) {
       return refuse(
         'too-large',
@@ -398,24 +422,18 @@ export class MediaDownloader {
     if (manifest?.status !== 'ready' || manifest.variants.length === 0) {
       return { ok: true, playlistUrl: finding.url, track: 'muxed' }
     }
+    return chooseVariant(manifest.variants, variantId)
+  }
 
-    const chosen =
-      variantId === null
-        ? bestMuxedVariant(manifest.variants)
-        : variantById(manifest.variants, variantId)
-
-    if (chosen === null) {
-      // Two situations, two answers. An unknown id is a caller mistake; no muxed
-      // variant at all is a property of the stream, and what the user needs to
-      // hear about then is the audio, not an id.
-      return variantId === null
-        ? refuse('separate-audio-track', 'every video variant carries video only')
-        : refuse('manifest-unavailable', `no variant ${variantId}`)
-    }
-    if (chosen.url === null) {
-      return refuse('manifest-unavailable', `variant ${chosen.id} has no address of its own`)
-    }
-    return { ok: true, playlistUrl: chosen.url, track: chosen.track }
+  /** One playlist, asked for only if it is on the web: its address may be another playlist's choice. */
+  async #readPlaylist(url: string): Promise<PlaylistRead> {
+    const refused = refusedAddress([url])
+    if (refused !== null) return refused
+    const fetched = await fetchText(this.#fetch, url, this.#maxManifestBytes, {
+      headers: refererHeader(this.#refererFor, url)
+    })
+    if (!fetched.ok) return refuse('manifest-unavailable', fetched.detail)
+    return { ok: true, playlist: parseHlsPlaylist(fetched.text, url) }
   }
 
   async #writeParts(
@@ -424,60 +442,93 @@ export class MediaDownloader {
     options: DownloadOptions
   ): Promise<WriteOutcome> {
     const parts = partsOf(plan)
-    const signal = options.signal
-    const onProgress = options.onProgress
     let received = 0
     let completed = 0
     let totalBytes: number | null = null
 
     for (const part of parts) {
-      if (isAborted(signal)) return refuse('cancelled', 'stopped before finishing')
-
-      let written: number
-      try {
-        const response = await this.#fetch(part.url, fetchInitFor(part, signal))
-        if (!response.ok) {
-          // A hole in the middle is not a download. Stopping at the first failure
-          // and naming it beats a file that plays for forty seconds and then stops
-          // for no visible reason.
-          return refuse('segment-unavailable', `HTTP ${response.status} for ${part.url}`)
-        }
+      const progress: PartProgress = { start: received, written: 0, etag: null }
+      const report = (): void =>
+        options.onProgress?.({
+          receivedBytes: progress.start + progress.written,
+          totalBytes,
+          completedParts: completed,
+          totalParts: parts.length
+        })
+      const failure = await this.#retrieve(part, progress, handle, options.signal, {
         // Only a progressive download has a knowable total. A segment's
         // `Content-Length` describes that segment, and reporting it as the total
         // would show a progress bar that finishes on the first of nine hundred.
-        if (plan.kind === 'progressive') totalBytes = contentLengthOf(response)
-        written = await pipeBody(response, async (chunk) => {
-          await handle.write(chunk)
-        })
-      } catch (error) {
-        /*
-          One catch for the retrieval and the write, and the label leans towards
-          the network.
-
-          A disk error during the copy lands here too and is reported as a segment
-          failure carrying the operating system's message. Telling the two apart
-          would mean tagging every write with a wrapper exception, and at this
-          point in a download the distinction changes nothing the user can act on —
-          whereas `cancelled` does, so that one is separated out.
-        */
-        return isAborted(signal)
-          ? refuse('cancelled', 'stopped while fetching')
-          : refuse('segment-unavailable', messageOf(error))
-      }
-
-      received += written
-      completed += 1
-      if (received > this.#maxBytes) {
-        return refuse('too-large', `${received} bytes, ceiling is ${this.#maxBytes}`)
-      }
-      onProgress?.({
-        receivedBytes: received,
-        totalBytes,
-        completedParts: completed,
-        totalParts: parts.length
+        // A continuation's describes what was still missing, so the first answer stands.
+        onResponse: (response) => {
+          if (plan.kind === 'progressive' && response.status !== 206) {
+            totalBytes = contentLengthOf(response)
+          }
+        },
+        onWritten: report
       })
+      // A hole in the middle is not a download. Stopping and naming it beats a file
+      // that plays for forty seconds and then stops for no visible reason.
+      if (failure !== null) return failure
+
+      received += progress.written
+      completed += 1
+      report()
     }
 
     return { ok: true, byteLength: received }
+  }
+
+  /** One part, asked for until it is whole, refused for good, or out of attempts. Null when whole. */
+  async #retrieve(
+    part: PlannedSegment,
+    progress: PartProgress,
+    handle: FileHandle,
+    signal: AbortSignal | undefined,
+    on: { readonly onResponse: (response: Response) => void; readonly onWritten: () => void }
+  ): Promise<DownloadFailure | null> {
+    const headers = refererHeader(this.#refererFor, part.url)
+    let furthest = 0
+    let attempt = 0
+    for (;;) {
+      if (isAborted(signal)) return refuse('cancelled', 'stopped before finishing')
+
+      let detail: string
+      try {
+        const response = await this.#fetch(part.url, {
+          headers: { ...headers, ...rangeHeaders(part, progress) },
+          ...(signal === undefined ? {} : { signal })
+        })
+        if (response.ok) {
+          on.onResponse(response)
+          await writePart({
+            response,
+            part,
+            progress,
+            handle,
+            maxBytes: this.#maxBytes,
+            onWritten: on.onWritten
+          })
+          return null
+        }
+        detail = `HTTP ${response.status} for ${part.url}`
+        if (!isTransientStatus(response.status)) return refuse('segment-unavailable', detail)
+      } catch (error) {
+        if (isAborted(signal)) return refuse('cancelled', 'stopped while fetching')
+        detail = messageOf(error)
+        if (error instanceof DiskError) return refuse('write-failed', detail)
+        if (error instanceof CeilingError) return refuse('too-large', detail)
+        if (error instanceof WrongBytesError) return refuse('segment-unavailable', detail)
+      }
+
+      if (progress.written > furthest) {
+        furthest = progress.written
+        attempt = 0
+      }
+      const delay = RETRY_DELAYS_MS[attempt]
+      if (delay === undefined) return refuse('segment-unavailable', detail)
+      attempt += 1
+      await this.#wait(delay, signal)
+    }
   }
 }

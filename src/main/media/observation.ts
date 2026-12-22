@@ -89,7 +89,8 @@ export function mediaResponseObservation(observed: ObservedResponse): MediaRespo
     // Raw, parameters and all: `MediaRegistry` normalises it, so there is one place
     // that decides what `video/mp4; codecs="avc1"` means.
     contentType: headerValue(observed.headers, 'content-type'),
-    contentLength: contentLengthOf(observed)
+    contentLength: contentLengthOf(observed),
+    referrer: observed.referrer === '' ? null : observed.referrer
   }
 }
 

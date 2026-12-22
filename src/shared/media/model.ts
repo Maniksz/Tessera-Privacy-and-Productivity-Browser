@@ -214,6 +214,8 @@ export const DOWNLOAD_REFUSALS = [
   'dash-needs-muxer',
   /** Complete files per segment: concatenating them yields something unplayable. */
   'segments-not-concatenable',
+  /** A second initialisation segment on the way: one file header cannot describe both halves. */
+  'format-changes',
   /**
    * The playlist could not be retrieved, did not parse, or was not the kind of
    * playlist it was reached as. "Lists no segments" lands here too, because the
@@ -227,7 +229,10 @@ export const DOWNLOAD_REFUSALS = [
    * or on this computer or the local network. See `url-guard.ts`.
    */
   'address-not-allowed',
-  /** One segment failed; a file with a hole in it is not a download. */
+  /**
+   * One segment failed, for good or after every attempt, or was not the bytes asked for; a file
+   * with a hole in it is not a download.
+   */
   'segment-unavailable',
   /** Past the byte ceiling. */
   'too-large',

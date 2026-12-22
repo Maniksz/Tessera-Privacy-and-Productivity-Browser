@@ -52,6 +52,8 @@ export interface ObservedResponse {
   /** See `ObservedRequest.webContentsId`: the id, never the object. */
   readonly webContentsId: number | null
   readonly statusCode: number
+  /** What the page sent as its referrer, before this session trimmed it; empty for none. */
+  readonly referrer: string
   /** Name -> value, multiple values newline-joined, as `flattenResponseHeaders` produces. */
   readonly headers: Readonly<Record<string, string>>
 }
@@ -199,6 +201,7 @@ export function applySessionHardening(options: HardeningOptions): void {
       documentUrl,
       webContentsId: details.webContentsId ?? null,
       statusCode: details.statusCode,
+      referrer: details.referrer,
       headers: received
     })
     callback({ responseHeaders: expandResponseHeaders(responseHeaders) })

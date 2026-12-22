@@ -169,6 +169,7 @@ function observedResponse(overrides: Partial<ObservedResponse> = {}): ObservedRe
     documentUrl: 'https://example.com/watch',
     webContentsId: 11,
     statusCode: 200,
+    referrer: '',
     headers: { 'Content-Type': 'video/mp4', 'Content-Length': '8192' },
     ...overrides
   }
@@ -1128,6 +1129,38 @@ describe('a media download in the downloads list (media R19, R23)', () => {
     await handlers.get('media:download')!(payload as never, undefined as never)
 
     expect([...world.manager.idsStartedIn(7)]).toHaveLength(1)
+  })
+})
+
+describe('the page a download is for (media R6)', () => {
+  it('is named to the host the page named it to, for the playlist and for the file', async () => {
+    const seen: Array<string | undefined> = []
+    const world = await harness({
+      fetcher: (url, init) => {
+        seen.push(init?.headers?.['Referer'])
+        return Promise.resolve(new Response(url.endsWith('.m3u8') ? MEDIA_PLAYLIST : 'x'))
+      }
+    })
+    world.service.observeResponse(
+      observedResponse({
+        url: 'https://cdn.example/index.m3u8',
+        resourceType: 'xhr',
+        headers: { 'content-type': 'application/x-mpegurl' },
+        referrer: 'https://example.com/watch'
+      })
+    )
+    const [finding] = world.service.list('tab-1').findings
+    await world.service.describe('tab-1', finding!.id, 'en')
+    expect((await world.service.download('tab-1', finding!.id, null, 'en')).ok).toBe(true)
+    expect(seen.length).toBeGreaterThan(2)
+    expect(new Set(seen)).toEqual(new Set(['https://example.com/']))
+  })
+
+  it('reads an empty referrer as none', () => {
+    expect(mediaResponseObservation(observedResponse({ referrer: '' })).referrer).toBeNull()
+    expect(mediaResponseObservation(observedResponse({ referrer: 'https://a.b/' })).referrer).toBe(
+      'https://a.b/'
+    )
   })
 })
 

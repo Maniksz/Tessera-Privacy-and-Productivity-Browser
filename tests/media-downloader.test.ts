@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { MediaDownloader, type DownloadProgress } from '@main/media/MediaDownloader.js'
 import { MAX_SAVE_PATH_ATTEMPTS } from '@main/downloads/target-path.js'
-import type { MediaFetcher } from '@main/media/fetch.js'
+import type { MediaFetchInit, MediaFetcher } from '@main/media/fetch.js'
 import type { ManifestState, MediaFinding, MediaVariant } from '@shared/media/model.js'
 
 /**
@@ -27,23 +27,36 @@ const PLAYLIST_URL = 'https://example.com/hls/index.m3u8'
 interface Harness {
   downloader: MediaDownloader
   directory: string
-  requests: Array<{ url: string; range: string | null }>
-  answer(responder: (url: string) => Response): void
+  requests: Array<{ url: string; range: string | null; referer: string | null }>
+  /** Milliseconds waited between attempts, in order. Nothing here really waits. */
+  waits: number[]
+  answer(responder: (url: string, init?: MediaFetchInit) => Response): void
   tick(ms: number): void
 }
 
 async function harness(
-  options: { maxBytes?: number; maxSegments?: number; directory?: string } = {}
+  options: {
+    maxBytes?: number
+    maxSegments?: number
+    directory?: string
+    refererFor?: (url: string) => string | null
+  } = {}
 ): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), 'tessera-media-'))
   const directory = options.directory ?? join(root, 'downloads')
-  const requests: Array<{ url: string; range: string | null }> = []
-  let responder: (url: string) => Response = () => new Response('', { status: 404 })
+  const requests: Harness['requests'] = []
+  const waits: number[] = []
+  let responder: (url: string, init?: MediaFetchInit) => Response = () =>
+    new Response('', { status: 404 })
   let clock = T0
 
   const fetcher: MediaFetcher = (url, init) => {
-    requests.push({ url, range: init?.headers?.['Range'] ?? null })
-    return Promise.resolve(responder(url))
+    requests.push({
+      url,
+      range: init?.headers?.['Range'] ?? null,
+      referer: init?.headers?.['Referer'] ?? null
+    })
+    return Promise.resolve(responder(url, init))
   }
 
   return {
@@ -51,11 +64,17 @@ async function harness(
       fetch: fetcher,
       now: () => clock,
       directory,
+      wait: (ms) => {
+        waits.push(ms)
+        return Promise.resolve()
+      },
+      ...(options.refererFor === undefined ? {} : { refererFor: options.refererFor }),
       ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
       ...(options.maxSegments === undefined ? {} : { maxSegments: options.maxSegments })
     }),
     directory,
     requests,
+    waits,
     answer: (next) => {
       responder = next
     },
@@ -153,9 +172,12 @@ describe('downloading a progressive file', () => {
     expect(result.filePath).toBe(join(world.directory, 'clip.mp4'))
     expect(result.byteLength).toBe(4)
     expect([...(await readFile(result.filePath))]).toEqual([1, 2, 3, 4])
-    expect(progress).toEqual([
-      { receivedBytes: 4, totalBytes: 4, completedParts: 1, totalParts: 1 }
-    ])
+    expect(progress.at(-1)).toEqual({
+      receivedBytes: 4,
+      totalBytes: 4,
+      completedParts: 1,
+      totalParts: 1
+    })
   })
 
   it('times the download from the injected clock', async () => {
@@ -237,11 +259,8 @@ describe('downloading a segmented stream', () => {
       0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33, 0x33
     ])
     // Segments have no knowable total, so the progress bar counts parts.
-    expect(progress.map((one) => [one.completedParts, one.totalParts, one.totalBytes])).toEqual([
-      [1, 3, null],
-      [2, 3, null],
-      [3, 3, null]
-    ])
+    expect(progress.every((one) => one.totalBytes === null && one.totalParts === 3)).toBe(true)
+    expect([...new Set(progress.map((one) => one.completedParts))]).toEqual([0, 1, 2, 3])
   })
 
   it('writes the fMP4 initialisation segment before the fragments', async () => {
@@ -281,10 +300,13 @@ whole.ts
 whole.ts
 #EXT-X-ENDLIST
 `)
-        : segmentBody(0x01, 2)
+        : url.endsWith('whole.ts')
+          ? new Response(new Uint8Array(world.requests.length === 2 ? 1000 : 2000), { status: 206 })
+          : segmentBody(0x01, 2)
     )
 
-    await world.downloader.download(finding(), null)
+    const result = await world.downloader.download(finding(), null)
+    expect(result.ok).toBe(true)
     expect(world.requests.slice(1).map((one) => one.range)).toEqual([
       'bytes=0-999',
       'bytes=1000-2999'
@@ -811,5 +833,305 @@ describe('stopping a download', () => {
       { signal: controller.signal }
     )
     expect(seen).toBe(controller.signal)
+  })
+})
+
+const CLIP = {
+  kind: 'progressive' as const,
+  url: 'https://example.com/clip.mp4',
+  fileName: 'clip.mp4',
+  container: 'mp4' as const
+}
+
+/** A body that delivers `bytes` and then loses the connection. */
+function brokenBody(bytes: readonly number[]): ReadableStream<Uint8Array> {
+  let sent = false
+  return new ReadableStream({
+    pull(controller) {
+      if (sent) controller.error(new Error('net::ERR_CONNECTION_RESET'))
+      else controller.enqueue(new Uint8Array(bytes))
+      sent = true
+    }
+  })
+}
+
+describe('a master playlist nobody asked the qualities of', () => {
+  const MASTER = `#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1280000,RESOLUTION=854x480
+480p.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=7680000,RESOLUTION=1920x1080
+1080p.m3u8
+`
+
+  it('is read at download time, and its best quality saved', async () => {
+    // Pressing "Save" without "Show qualities" first is the ordinary way to use the panel.
+    const world = await harness()
+    world.answer((url) => {
+      if (url === PLAYLIST_URL) return new Response(MASTER)
+      return url.endsWith('.m3u8') ? new Response(TS_PLAYLIST) : segmentBody(0x01, 1)
+    })
+    const result = await world.downloader.download(finding(), null)
+    if (!result.ok) throw new Error(`expected a download, got ${result.refusal}`)
+    expect(world.requests[1]!.url).toBe('https://example.com/hls/1080p.m3u8')
+  })
+
+  it('is refused for its encryption before a quality is asked for', async () => {
+    const world = await harness()
+    world.answer(
+      () => new Response(`${MASTER}#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="skd://x"\n`)
+    )
+    const result = await world.downloader.download(finding(), null)
+    expect(result).toMatchObject({ ok: false, refusal: 'drm-protected' })
+    expect(world.requests).toHaveLength(1)
+  })
+
+  it('is refused when no quality carries its own sound', async () => {
+    const world = await harness()
+    world.answer(
+      () =>
+        new Response(`#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",URI="audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1280000,AUDIO="a"
+video.m3u8
+`)
+    )
+    const result = await world.downloader.download(finding(), null)
+    expect(result).toMatchObject({ ok: false, refusal: 'separate-audio-track' })
+  })
+
+  it('is not followed into a second master, nor onto the local network', async () => {
+    const world = await harness()
+    world.answer(() => new Response(MASTER))
+    expect(await world.downloader.download(finding(), null)).toMatchObject({
+      ok: false,
+      refusal: 'manifest-unavailable'
+    })
+    expect(world.requests).toHaveLength(2)
+
+    const local = await harness()
+    local.answer(
+      () => new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttp://192.168.0.1/v.m3u8\n')
+    )
+    expect(await local.downloader.download(finding(), null)).toMatchObject({
+      ok: false,
+      refusal: 'address-not-allowed'
+    })
+    expect(local.requests).toHaveLength(1)
+  })
+})
+
+describe('a server that fails for a moment', () => {
+  it('is asked again, and the file comes out whole', async () => {
+    const world = await harness()
+    let failures = 2
+    world.answer((url) => {
+      if (url === PLAYLIST_URL) return new Response(TS_PLAYLIST)
+      if (url.endsWith('second.ts') && failures > 0) {
+        failures -= 1
+        return new Response('busy', { status: 503 })
+      }
+      return segmentBody(0x11, 1)
+    })
+    const result = await world.downloader.download(finding(), null)
+    expect(result).toMatchObject({ ok: true, byteLength: 3 })
+    expect(world.waits).toEqual([500, 2000])
+  })
+
+  it('is given up on after the last attempt', async () => {
+    const world = await harness()
+    world.answer(() => new Response('busy', { status: 503 }))
+    const result = await world.downloader.run(CLIP)
+    expect(result).toMatchObject({ ok: false, refusal: 'segment-unavailable' })
+    expect(world.requests).toHaveLength(4)
+    expect(await readdir(world.directory)).toEqual([])
+  })
+
+  it('is not asked again for an answer that will not change', async () => {
+    const world = await harness()
+    world.answer(() => new Response('no', { status: 403 }))
+    expect(await world.downloader.run(CLIP)).toMatchObject({ ok: false })
+    expect(world.requests).toHaveLength(1)
+    expect(world.waits).toEqual([])
+  })
+
+  it('continues where the connection broke, when the server vouches for the same file', async () => {
+    const world = await harness()
+    let ifRange: string | undefined
+    world.answer((_url, init) => {
+      if (world.requests.length === 1) {
+        return new Response(brokenBody([1, 2, 3]), {
+          headers: { etag: '"v1"', 'content-length': '5' }
+        })
+      }
+      ifRange = init?.headers?.['If-Range']
+      return new Response(new Uint8Array([4, 5]), {
+        status: 206,
+        headers: { etag: '"v1"', 'content-range': 'bytes 3-4/5' }
+      })
+    })
+    const result = await world.downloader.run(CLIP)
+    if (!result.ok) throw new Error(`expected a download, got ${result.detail}`)
+    expect(world.requests[1]!.range).toBe('bytes=3-')
+    expect(ifRange).toBe('"v1"')
+    expect([...(await readFile(result.filePath))]).toEqual([1, 2, 3, 4, 5])
+  })
+
+  it.each([
+    ['no validator', {}],
+    ['a weak validator', { etag: 'W/"v1"' }],
+    ['a compressed body', { etag: '"v1"', 'content-encoding': 'gzip' }]
+  ])('starts the part over with %s, leaving nothing of the first try', async (_name, headers) => {
+    const world = await harness()
+    world.answer(() =>
+      world.requests.length === 1
+        ? new Response(brokenBody([9, 9, 9]), { headers: headers as Record<string, string> })
+        : new Response(new Uint8Array([1, 2]))
+    )
+    const result = await world.downloader.run(CLIP)
+    if (!result.ok) throw new Error(`expected a download, got ${result.detail}`)
+    expect(world.requests[1]!.range).toBeNull()
+    expect([...(await readFile(result.filePath))]).toEqual([1, 2])
+  })
+
+  it('starts over when the file changed in between', async () => {
+    const world = await harness()
+    world.answer(() =>
+      world.requests.length === 1
+        ? new Response(brokenBody([9, 9, 9]), { headers: { etag: '"v1"' } })
+        : new Response(new Uint8Array([1, 2]), { headers: { etag: '"v2"' } })
+    )
+    const result = await world.downloader.run(CLIP)
+    if (!result.ok) throw new Error(`expected a download, got ${result.detail}`)
+    expect([...(await readFile(result.filePath))]).toEqual([1, 2])
+  })
+
+  it('refuses a continuation that starts somewhere else', async () => {
+    const world = await harness()
+    world.answer(() =>
+      world.requests.length === 1
+        ? new Response(brokenBody([1, 2, 3]), { headers: { etag: '"v1"' } })
+        : new Response(new Uint8Array([4]), {
+            status: 206,
+            headers: { 'content-range': 'bytes 0-0/5' }
+          })
+    )
+    expect(await world.downloader.run(CLIP)).toMatchObject({
+      ok: false,
+      refusal: 'segment-unavailable'
+    })
+  })
+
+  it('stops at once when the user stops it during the wait', async () => {
+    const world = await harness()
+    const controller = new AbortController()
+    const downloader = new MediaDownloader({
+      fetch: () => Promise.resolve(new Response('busy', { status: 503 })),
+      now: () => T0,
+      directory: world.directory
+    })
+    const running = downloader.run(CLIP, { signal: controller.signal })
+    setTimeout(() => controller.abort(), 20)
+    expect(await running).toMatchObject({ ok: false, refusal: 'cancelled' })
+  })
+})
+
+describe('bytes that are not the ones asked for', () => {
+  const RANGED = {
+    kind: 'segments' as const,
+    fileName: 'index.ts',
+    container: 'ts' as const,
+    initSegment: null,
+    segments: [
+      { url: 'https://example.com/all.ts', byteRange: { offset: 0, length: 2 } },
+      { url: 'https://example.com/all.ts', byteRange: { offset: 2, length: 2 } }
+    ]
+  }
+
+  it('refuses a server that ignores the range, rather than writing the file twice', async () => {
+    const world = await harness()
+    world.answer(() => new Response(new Uint8Array([1, 2, 3, 4])))
+    expect(await world.downloader.run(RANGED)).toMatchObject({
+      ok: false,
+      refusal: 'segment-unavailable'
+    })
+    expect(await readdir(world.directory)).toEqual([])
+  })
+
+  it('refuses a whole file sent for a later range, whatever its length', async () => {
+    const world = await harness()
+    world.answer(() => new Response(new Uint8Array([1, 2])))
+    const result = await world.downloader.run(RANGED)
+    expect(result).toMatchObject({ ok: false, refusal: 'segment-unavailable' })
+    expect(world.requests).toHaveLength(2)
+  })
+
+  it('refuses a range that came back short', async () => {
+    const world = await harness()
+    world.answer(() => new Response(new Uint8Array([1]), { status: 206 }))
+    expect(await world.downloader.run(RANGED)).toMatchObject({ ok: false })
+  })
+})
+
+describe('while the bytes arrive', () => {
+  it('reports progress inside a file, not only at its end', async () => {
+    const world = await harness()
+    const chunks = [new Uint8Array(10), new Uint8Array(10), new Uint8Array(10)]
+    world.answer(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              const next = chunks.shift()
+              if (next === undefined) controller.close()
+              else controller.enqueue(next)
+            }
+          }),
+          { headers: { 'content-length': '30' } }
+        )
+    )
+    const progress: DownloadProgress[] = []
+    await world.downloader.run(CLIP, { onProgress: (one) => progress.push(one) })
+    expect(progress.map((one) => [one.receivedBytes, one.totalBytes, one.completedParts])).toEqual([
+      [10, 30, 0],
+      [20, 30, 0],
+      [30, 30, 0],
+      [30, 30, 1]
+    ])
+  })
+
+  it('stops at the ceiling inside a file, not after it', async () => {
+    const world = await harness({ maxBytes: 15 })
+    let pulled = 0
+    world.answer(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulled += 1
+              if (pulled > 50) controller.close()
+              else controller.enqueue(new Uint8Array(10))
+            }
+          })
+        )
+    )
+    expect(await world.downloader.run(CLIP)).toMatchObject({ ok: false, refusal: 'too-large' })
+    expect(pulled).toBeLessThan(10)
+    expect(world.requests).toHaveLength(1)
+  })
+})
+
+describe('the address the page was asking from', () => {
+  it('goes with the playlist and every segment, and only where it is known', async () => {
+    const world = await harness({
+      refererFor: (url) => (url.endsWith('third.ts') ? null : 'https://example.com/watch')
+    })
+    world.answer((url) => (url === PLAYLIST_URL ? new Response(TS_PLAYLIST) : segmentBody(1, 1)))
+    await world.downloader.download(finding(), null)
+    expect(world.requests.map((one) => one.referer)).toEqual([
+      'https://example.com/watch',
+      'https://example.com/watch',
+      'https://example.com/watch',
+      null
+    ])
   })
 })

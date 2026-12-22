@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MAX_REFERRER_ORIGINS,
   MediaRegistry,
   type MediaRequestObservation,
   type MediaResponseObservation
@@ -86,6 +87,7 @@ function harness(options: { maxFindingsPerTab?: number; maxManifestBytes?: numbe
         contentType: 'video/mp4',
         contentLength: 4096,
         statusCode: 200,
+        referrer: null,
         ...observation
       })
   }
@@ -640,5 +642,63 @@ one.ts
     const inFlight = world.registry.describe('tab-1', finding.id)
     expect(world.registry.findingsFor('tab-1')[0]!.manifest).toEqual({ status: 'pending' })
     await inFlight
+  })
+})
+
+describe('what a retrieval says about the page it is for (media R6, R9)', () => {
+  const PAGE = 'https://site.example/watch?v=1'
+  const PLAYLIST = 'https://cdn.example/index.m3u8'
+  const SEGMENT = 'https://seg.example/a.ts'
+
+  it('repeats, per origin, what the page sent there', () => {
+    const world = harness()
+    world.request({ url: PLAYLIST, resourceType: 'xhr' })
+    world.respond({ url: SEGMENT, resourceType: 'xhr', contentType: null, referrer: PAGE })
+    const source = world.registry.refererSource('tab-1')
+    expect(source('https://seg.example/b.ts')).toBe('https://site.example/')
+    // Nothing was seen going there, so nothing is said there.
+    expect(source('https://elsewhere.example/b.ts')).toBeNull()
+    expect(source('not an address')).toBeNull()
+    expect(world.registry.refererSource('tab-2')('https://seg.example/b.ts')).toBeNull()
+  })
+
+  it('says nothing where the page said nothing, even if it did before', () => {
+    const world = harness()
+    world.request({ url: PLAYLIST, resourceType: 'xhr' })
+    world.respond({ url: SEGMENT, resourceType: 'xhr', referrer: PAGE })
+    world.respond({ url: SEGMENT, resourceType: 'xhr', referrer: null })
+    expect(world.registry.refererSource('tab-1')(SEGMENT)).toBeNull()
+  })
+
+  it('remembers nothing for a tab that plays nothing, nor from an image', () => {
+    const world = harness()
+    world.respond({ url: SEGMENT, resourceType: 'xhr', contentType: null, referrer: PAGE })
+    world.request({ url: PLAYLIST, resourceType: 'xhr' })
+    world.respond({ url: SEGMENT, resourceType: 'image', contentType: null, referrer: PAGE })
+    expect(world.registry.refererSource('tab-1')(SEGMENT)).toBeNull()
+  })
+
+  it('goes with the findings, but not from under a download that already started', () => {
+    const world = harness()
+    world.respond({ url: SEGMENT, contentType: 'video/mp4', referrer: PAGE })
+    const started = world.registry.refererSource('tab-1')
+    world.registry.forgetTab('tab-1')
+    expect(started(SEGMENT)).toBe('https://site.example/')
+    expect(world.registry.refererSource('tab-1')(SEGMENT)).toBeNull()
+  })
+
+  it('drops the origin heard from longest ago past the ceiling', () => {
+    const world = harness()
+    world.request({})
+    const at = (index: number): string => `https://h${index}.example/a.ts`
+    for (let index = 0; index < MAX_REFERRER_ORIGINS; index += 1) {
+      world.respond({ url: at(index), contentType: null, referrer: PAGE })
+    }
+    world.respond({ url: at(0), contentType: null, referrer: PAGE })
+    world.respond({ url: at(MAX_REFERRER_ORIGINS), contentType: null, referrer: PAGE })
+    const source = world.registry.refererSource('tab-1')
+    expect(source(at(0))).not.toBeNull()
+    expect(source(at(1))).toBeNull()
+    expect(source(at(2))).not.toBeNull()
   })
 })

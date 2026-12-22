@@ -79,6 +79,8 @@ export const MEDIA_MESSAGES_EN = {
     'This stream keeps picture and sound in separate tracks. Joining them needs a converter this browser does not ship.',
   'media.refusal.segments-not-concatenable':
     'The pieces of this stream are complete files rather than fragments. Joined together they would produce something no player reads past the first piece.',
+  'media.refusal.format-changes':
+    'This stream changes its format on the way, for an advert for instance. Joined together it would produce a file that breaks at that point.',
   'media.refusal.manifest-unavailable': 'The playlist for this stream could not be read.',
   'media.refusal.unsupported-scheme':
     'This media was assembled inside the page, so there is no address to request it from again.',
@@ -122,6 +124,8 @@ export const MEDIA_MESSAGES_DE = {
     'Dieser Stream hält Bild und Ton in getrennten Spuren. Sie zusammenzuführen braucht einen Konverter, den dieser Browser nicht mitbringt.',
   'media.refusal.segments-not-concatenable':
     'Die Teile dieses Streams sind vollständige Dateien und keine Fragmente. Aneinandergehängt entstünde etwas, das kein Player über den ersten Teil hinaus liest.',
+  'media.refusal.format-changes':
+    'Dieser Stream wechselt unterwegs das Format, etwa für eine Werbung. Aneinandergehängt entstünde eine Datei, die an dieser Stelle abbricht.',
   'media.refusal.manifest-unavailable':
     'Die Wiedergabeliste dieses Streams konnte nicht gelesen werden.',
   'media.refusal.unsupported-scheme':
