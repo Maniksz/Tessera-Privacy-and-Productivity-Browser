@@ -231,6 +231,8 @@ export type UnlockOutcome =
   | 'not-protected'
   /** See `VaultStatus.unreadable`. No password can fix this one. */
   | 'unreadable'
+  /** A lock came while this was still running, and won. The password may well have been right. */
+  | 'locked'
 
 /** What a master-password change did. Same reasoning as `UnlockOutcome` for carrying no text. */
 export type MasterPasswordOutcome =
