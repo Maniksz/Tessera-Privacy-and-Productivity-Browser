@@ -75,6 +75,7 @@ function request(
     url,
     resourceType: 'mainFrame',
     documentUrl: null,
+    topUrl: null,
     method: 'GET',
     settings: defaultSettings(),
     webContentsId: 7,

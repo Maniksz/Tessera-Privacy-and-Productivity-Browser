@@ -79,6 +79,7 @@
     "src/shared/history/model.ts",
     "src/main/session/headers.ts",
     "src/main/session/permission-policy.ts",
+    "src/main/session/request-page.ts",
     "src/main/ipc/sender-policy.ts",
     "src/main/ipc/router.ts",
     "src/main/browser/SplitController.ts",

@@ -73,6 +73,7 @@ function load(state: unknown, window: Window, url: string): void {
       url,
       resourceType: 'mainFrame',
       documentUrl: null,
+      topUrl: null,
       method: 'GET',
       settings: scope(state).settings,
       webContentsId: window.viewId
@@ -205,6 +206,7 @@ Then(
         url: image,
         resourceType: 'image',
         documentUrl: world.current.url,
+        topUrl: world.current.url,
         method: 'GET',
         settings: scope(state).settings,
         webContentsId: world.current.viewId
