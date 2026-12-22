@@ -224,6 +224,9 @@ export function registerIpcHandlers(deps: {
   handle('tabs:create', (payload, event) => {
     const controller = windows.resolve(event)
     if (!controller) throw new Error('No window for this request')
+    // Nothing named is the strip's button: an empty tab, and the caret in the address bar.
+    if (payload.url === undefined && payload.tileIndex === undefined && payload.background !== true)
+      return { tabId: controller.openNewTab().id }
     const tab = controller.createTab({
       ...(payload.url === undefined ? {} : { url: payload.url }),
       ...(payload.tileIndex === undefined ? {} : { tileIndex: payload.tileIndex }),

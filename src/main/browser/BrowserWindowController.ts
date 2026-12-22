@@ -9,9 +9,10 @@ import { chromeInsetsFor } from '@shared/split/chrome-insets.js'
 import { decideAutomaticNavigation } from './automatic-navigation.js'
 import { decideChromeNavigation, pendingNavigationOf } from './navigation-policy.js'
 import { AutomaticNavigationPrompt } from './AutomaticNavigationPrompt.js'
-import { HOME_URL, resolveOmniboxInput } from '@shared/url/omnibox.js'
+import { HOME_URL, isHomeUrl, resolveOmniboxInput } from '@shared/url/omnibox.js'
 import {
   TILE_BOUND_KINDS,
+  awaitsAnswer,
   downloadsPanelPresentation,
   downloadsPanelUpdate,
   type DownloadsPanelPresentation,
@@ -523,6 +524,8 @@ export class BrowserWindowController implements PermissionHost {
       background?: boolean
       /** Opened by the browser to fill a tile; disposable until the user navigates it. */
       ephemeral?: boolean
+      /** The address bar keeps the keyboard while the first page loads; see `openNewTab`. */
+      addressBarFirst?: boolean
       /**
        * The id this tab had in a previous run, for session restore only.
        *
@@ -546,6 +549,9 @@ export class BrowserWindowController implements PermissionHost {
       wiring: this.options.wiring,
       getSettings: this.getSettings,
       ...(options.ephemeral === undefined ? {} : { ephemeral: options.ephemeral }),
+      ...(options.addressBarFirst === undefined
+        ? {}
+        : { addressBarFirst: options.addressBarFirst }),
       ...(options.zoomPercent === undefined ? {} : { zoomPercent: options.zoomPercent }),
       callbacks: {
         onStateChanged: (source) => {
@@ -676,6 +682,35 @@ export class BrowserWindowController implements PermissionHost {
     return tab
   }
 
+  /**
+   * A new, empty tab with the caret in the address bar: what Ctrl+T, the strip's button and a new window mean.
+   *
+   * Apart from `createTab`, which also opens tabs that already know their address — a link, a search for
+   * the selected text, a restored session — and those belong to their page from the start. So does a new
+   * tab that opens on an address of the user's own: it shows a page, and the page gets the keyboard.
+   */
+  openNewTab(): Tab {
+    if (!isHomeUrl(this.#startupUrl())) return this.createTab({})
+    const tab = this.createTab({ addressBarFirst: true })
+    this.#overlay.dismissKind('omnibox-suggestions')
+    // Behind the broadcast `createTab` scheduled: focused earlier, the field would still hold and select
+    // the previous tab's address.
+    setImmediate(() => this.focusAddressBar())
+    return tab
+  }
+
+  /**
+   * The view first, then the field in it: DOM focus inside the chrome moves no keyboard away from a page's
+   * view. Not while a dialogue is up, which would take the keyboard from a question waiting for an answer.
+   */
+  focusAddressBar(): void {
+    if (this.window.isDestroyed()) return
+    const shown = this.#overlay.presentation
+    if (shown !== null && awaitsAnswer(shown)) return
+    this.window.webContents.focus()
+    this.emit('shortcut:triggered', { action: 'focusAddressBar' })
+  }
+
   closeTab(tabId: string): void {
     if (!this.#tabs.has(tabId)) return
     /*
@@ -717,7 +752,7 @@ export class BrowserWindowController implements PermissionHost {
     // A window always keeps a tab: an empty one had a live toolbar acting on nothing, every command a
     // silent no-op. A fresh start page is both the safer state and what the user would open next.
     if (this.#tabs.size === 0 && keepOneTab && !this.window.isDestroyed()) {
-      this.createTab({})
+      this.openNewTab()
       return
     }
 

@@ -465,7 +465,7 @@ export class WindowRegistry {
         this.#deps.onPageContextMenu(controller, tab, target)
       },
       onRequestNewWindow: ({ privateMode }) => {
-        this.createWindow({ privateMode }).createTab({})
+        this.createWindow({ privateMode }).openNewTab()
       },
       onDownloadsPanelPresented: () => {
         for (const listener of this.#downloadsPanelListeners) listener(opened.downloads)

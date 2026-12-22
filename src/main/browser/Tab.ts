@@ -61,6 +61,14 @@ export interface TabOptions {
    */
   ephemeral?: boolean
   /**
+   * A new tab somebody is about to type an address into: its first page must not take the keyboard.
+   *
+   * Electron focuses a view's contents when it navigates, which for a new tab is the start page loading a
+   * moment after the address bar was focused. Turned off for the view, so `loadUrl` hands the page the
+   * keyboard itself from the second load on: that one is an address the user chose.
+   */
+  addressBarFirst?: boolean
+  /**
    * The zoom this pane comes back at, for session restore. Absent and `null` both mean a pane
    * nobody has zoomed, which is every pane the browser opens by itself — see `PaneZoom`.
    */
@@ -101,6 +109,8 @@ export class Tab {
 
   #pinned = false
   #ephemeral: boolean
+  readonly #addressBarFirst: boolean
+  #loadedOnce = false
   #pendingInput: string | null = null
   #tileIndex: number | null = null
   #blockedRequests = 0
@@ -210,6 +220,7 @@ export class Tab {
     this.getSettings = options.getSettings
     this.callbacks = options.callbacks
     this.#ephemeral = options.ephemeral ?? false
+    this.#addressBarFirst = options.addressBarFirst ?? false
     this.#zoomPercent = options.zoomPercent ?? null
     this.wiring = options.wiring
     this.#view = this.#createView()
@@ -234,7 +245,8 @@ export class Tab {
     const view = createTabView({
       session: this.#session,
       settings: this.getSettings(),
-      zoomPercent: this.#zoomPercent
+      zoomPercent: this.#zoomPercent,
+      focusOnNavigation: !this.#addressBarFirst
     })
     this.#wireEvents(view.webContents)
     return view
@@ -692,6 +704,8 @@ export class Tab {
       // Load failures surface through `did-fail-load` and the error page; a
       // rejected promise here is not additionally interesting.
     })
+    if (this.#addressBarFirst && this.#loadedOnce) this.#live?.focus()
+    this.#loadedOnce = true
   }
 
   goBack(): void {
