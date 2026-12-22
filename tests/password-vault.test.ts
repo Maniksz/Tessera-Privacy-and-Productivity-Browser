@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, renameSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -1119,10 +1120,107 @@ describe('an operation that something else interrupts', () => {
       const { vault } = await openVault({ profile: where, safeStorage, debounceMs })
       expect(vault.create({ url: SITE, username: 'alice', password: SECRET })).toBe('created')
 
-      expect(await vault.resetVault(RESET_VAULT_CONFIRMATION)).toBe(true)
-      await new Promise((resolve) => setTimeout(resolve, 120))
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        expect(await vault.resetVault(RESET_VAULT_CONFIRMATION)).toBe(true)
+        await new Promise((resolve) => setTimeout(resolve, 120))
+        // A write the reset did not wait for has its temporary deleted under it, and says so.
+        expect(errors).not.toHaveBeenCalled()
+      } finally {
+        errors.mockRestore()
+      }
 
       expect(await readdir(where.dir)).toEqual(['passwords.key'])
+    }
+  )
+
+  it('stays locked when the lock lands while an unlock is stretching the password', async () => {
+    /*
+      The last window closing within the half-second after the password was typed. The lock found
+      nothing to let go of, and the unlock then opened a vault with no window left in front of it.
+    */
+    const where = await profile()
+    const safeStorage = fakeKeystore()
+    await seedMasterProtected({ profile: where, safeStorage, masterPassword: MASTER })
+    const { vault } = await openVault({ profile: where, safeStorage })
+
+    const unlocking = vault.unlock(MASTER)
+    // Queued behind the unlock and asked for before the lock, so it must not write a key file either.
+    const changing = vault.setMasterPassword({ current: MASTER, next: NEXT_MASTER })
+    const before = await readFile(where.keyFilePath)
+    await vault.lock()
+
+    expect(await unlocking).toBe('locked')
+    expect(await changing).toBe('locked')
+    expect(vault.isUnlocked()).toBe(false)
+    expect((await readFile(where.keyFilePath)).equals(before)).toBe(true)
+    // Only what was asked for before the lock is refused.
+    expect(await vault.unlock(MASTER)).toBe('unlocked')
+  })
+
+  it('stays locked when the lock lands while an unlock is reading the document', async () => {
+    const where = await profile()
+    const safeStorage = fakeKeystore()
+    await seedMasterProtected({ profile: where, safeStorage, masterPassword: MASTER })
+    await writeFile(where.documentPath, JSON.stringify(seededDocument()))
+    const locks: Promise<void>[] = []
+    const { vault } = await openVault({
+      profile: where,
+      safeStorage,
+      previousCodec: {
+        ...plainJsonDocumentCodec,
+        decode: (bytes) => {
+          locks.push(vault.lock())
+          return plainJsonDocumentCodec.decode(bytes)
+        }
+      }
+    })
+
+    expect(await vault.unlock(MASTER)).toBe('locked')
+
+    expect(locks).toHaveLength(1)
+    expect(vault.isUnlocked()).toBe(false)
+    expect(await vault.unlock(MASTER)).toBe('unlocked')
+    expect(vault.list().map((entry) => entry.username)).toEqual(['alice'])
+  })
+
+  it('overwrites the copy of the key a change worked on, however the change ends', async () => {
+    const where = await profile()
+    const safeStorage = fakeKeystore()
+    await seedMasterProtected({ profile: where, safeStorage, masterPassword: MASTER })
+    const { vault } = await openVault({ profile: where, safeStorage })
+    expect(await vault.unlock(MASTER)).toBe('unlocked')
+    const copying = vi.spyOn(Uint8Array, 'from')
+    try {
+      expect(await vault.setMasterPassword({ current: 'not-the-master', next: null })).toBe(
+        'wrong-password'
+      )
+      expect(await vault.setMasterPassword({ current: MASTER, next: null })).toBe('removed')
+      const copies = copying.mock.results.map((result) => result.value as Uint8Array)
+      expect(copies).toEqual([new Uint8Array(32), new Uint8Array(32)])
+    } finally {
+      copying.mockRestore()
+    }
+  })
+
+  // A named pipe nobody reads stands in for a network share that has stopped answering.
+  it.skipIf(process.platform === 'win32')(
+    'still unlocks while a copy hangs on the folder it is written to',
+    async () => {
+      const where = await profile()
+      const safeStorage = fakeKeystore()
+      const { vault } = await openVault({ profile: where, safeStorage })
+      expect(vault.create({ url: SITE, username: 'alice', password: SECRET })).toBe('created')
+      const kept = await keepDirectory()
+      const pipe = join(kept, 'passwords.json')
+      execFileSync('mkfifo', [pipe])
+
+      const copying = vault.copyTo(kept)
+      await vault.lock()
+      expect(await vault.unlock('')).toBe('not-protected')
+
+      expect(isSealedDocument(await readFile(pipe))).toBe(true)
+      expect(await copying).toBe(2)
     }
   )
 
