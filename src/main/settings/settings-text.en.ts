@@ -146,9 +146,9 @@ export const en = {
       description: 'The same behaviour as the switch above; either one on is enough.'
     },
     throttleInactiveTiles: {
-      label: 'Slow down tiles in the background',
+      label: 'Slow down tiles in covered windows',
       description:
-        'Chromium slows background content by default, which stalls the video in a tile you are not focused on — the exact thing split view exists to avoid. Turning this on saves battery and costs precisely that.'
+        'Saves power while another window covers this one completely; videos may show no new picture until the window can be seen again. Tiles on screen always run at full speed, and tabs without a tile are always slowed.'
     },
     tileBarMode: {
       label: 'Tile bar',

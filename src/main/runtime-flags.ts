@@ -91,16 +91,16 @@ export function applyRuntimeFlags(options: RuntimeFlagOptions): void {
   // crashReporter.start(), and this makes the intent explicit for readers.
   app.setPath('crashDumps', app.getPath('temp'))
 
-  // --- split view needs unthrottled background content ----------------------
-  // Chromium throttles timers, rendering and raster work in views it considers
-  // occluded or backgrounded. In a split layout every tile except the focused
-  // one looks "background" to Chromium, which would stall exactly the videos
-  // the user is watching (spec 2).
+  // --- tiles in a covered window keep running --------------------------------
+  // Tiles on screen need no switch: Chromium slows what is hidden, not what is
+  // unfocused. A window behind another one does count as hidden, and somebody
+  // moving a window across four streams would stop all four pictures (spec 2).
+  //
+  // `disable-renderer-backgrounding` and `disable-background-timer-throttling`
+  // are absent on purpose. They apply to every renderer, so they kept tabs
+  // nobody can see at full priority next to the streams.
   if (!options.throttleBackgroundContent) {
-    cli.appendSwitch('disable-background-timer-throttling')
-    cli.appendSwitch('disable-renderer-backgrounding')
     cli.appendSwitch('disable-backgrounding-occluded-windows')
-    cli.appendSwitch('disable-features-in-background', '')
   }
 
   // --- rendering ------------------------------------------------------------

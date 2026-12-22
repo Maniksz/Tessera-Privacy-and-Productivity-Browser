@@ -109,9 +109,9 @@ export const de: SettingTextTable = {
       description: 'Dasselbe Verhalten wie der Schalter darüber; einer von beiden genügt.'
     },
     throttleInactiveTiles: {
-      label: 'Kacheln im Hintergrund drosseln',
+      label: 'Kacheln in verdeckten Fenstern drosseln',
       description:
-        'Chromium bremst Inhalte im Hintergrund von sich aus, wodurch das Video in einer nicht fokussierten Kachel stockt – genau das, wogegen die geteilte Ansicht gebaut ist. Einschalten spart Akku und kostet genau das.'
+        'Spart Strom, wenn ein anderes Fenster dieses ganz verdeckt; Videos zeigen dann eventuell kein neues Bild, bis das Fenster wieder zu sehen ist. Sichtbare Kacheln laufen immer ungebremst, Tabs ohne Kachel werden immer gedrosselt.'
     },
     tileBarMode: {
       label: 'Kachelleiste',

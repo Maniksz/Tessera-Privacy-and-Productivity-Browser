@@ -241,13 +241,24 @@ plattformabhängig. Auf Windows und Linux muss das nachgewiesen werden.
 
 ### Drosselung
 
-Chromium drosselt Timer, Rendering und Raster-Arbeit in Inhalten, die es für
-verdeckt oder im Hintergrund hält. In einem 2×2-Raster hält Chromium drei von vier
-Kacheln für Hintergrund. Zwei Ebenen sind nötig:
+Chromium drosselt Timer, Rendering und Videodekodierung in Views, die nicht gezeigt
+werden. Der Fokus spielt keine Rolle: Vier Kacheln nebeneinander sind vier sichtbare
+Seiten.
 
-- `backgroundThrottling: false` pro `WebContentsView`
-- `--disable-background-timer-throttling`, `--disable-renderer-backgrounding`,
-  `--disable-backgrounding-occluded-windows` als Prozess-Schalter
+- Tab-Views haben `backgroundThrottling: true`. Mit `false` gilt eine Seite für Electron
+  immer als sichtbar. Bis 22.12.2026 war das so, und Videos in Tabs ohne Kachel und in
+  weggelegten Kachelansichten wurden für niemanden weiter dekodiert.
+- `--disable-backgrounding-occluded-windows` hält Kacheln in einem verdeckten Fenster am
+  Laufen. `splitView.throttleInactiveTiles` lässt den Schalter weg.
+- `--disable-renderer-backgrounding` und `--disable-background-timer-throttling` fehlen
+  mit Absicht: Sie gelten für alle Renderer, also auch für unsichtbare Tabs.
+
+Die Einstellung nicht pro Kachel umschalten: Electron verwirft ein Verstecken, das bei
+`false` ankommt, und holt es nicht nach; eingebettete Frames fremder Seiten behalten den
+Wert, mit dem sie entstanden sind.
+
+Unter Windows gilt ein minimiertes Fenster als versteckt. Ton läuft dort weiter, stumme
+Videos pausieren und starten beim Wiederherstellen von selbst.
 
 Die Schalter müssen vor `app.whenReady()` gesetzt sein — Chromium liest seine
 Kommandozeile während der Initialisierung. Deshalb liest `bootstrapFlags()` in

@@ -119,12 +119,13 @@ export const settingDefinitions = {
   'splitView.onlyActiveTileAudible': def(z.boolean(), false, 'splitView'),
   'splitView.muteAllButActive': def(z.boolean(), false, 'splitView'),
   /**
-   * Chromium throttles background content by default, which would stall the
-   * videos in unfocused tiles — the exact thing split view exists to avoid
-   * (spec 2). Leaving this on is a supported escape hatch for battery-bound
-   * machines, but it is off by default.
+   * Whether tiles are slowed while another window covers theirs. Off by default (spec 2).
+   *
+   * Tiles on screen are never slowed and tabs without a tile always are, whatever this says: Chromium
+   * goes by what is shown. The key keeps its older, wider name so that no stored profile needs a
+   * migration. `restart`, because it is a command-line switch (`runtime-flags.ts`).
    */
-  'splitView.throttleInactiveTiles': def(z.boolean(), false, 'splitView', 'new-tab'),
+  'splitView.throttleInactiveTiles': def(z.boolean(), false, 'splitView', 'restart'),
   /**
    * When each tile shows its own navigation bar.
    *

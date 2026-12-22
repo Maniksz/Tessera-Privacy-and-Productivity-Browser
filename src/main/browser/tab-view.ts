@@ -40,15 +40,17 @@ export function createTabView(options: {
       allowRunningInsecureContent: false,
       experimentalFeatures: false,
       /**
-       * The single most important option for split view.
+       * On, so a tab nobody can see is slowed the way Chrome slows it.
        *
-       * Chromium throttles timers and rendering in content it considers
-       * backgrounded. In a 2x2 grid, three of four tiles look backgrounded to
-       * Chromium, and their videos would stutter or stall — the exact failure
-       * spec 2 rules out. This turns it off per view; the command-line
-       * switches in `runtime-flags.ts` cover the process-level equivalent.
+       * Safe for split view, because Chromium goes by whether a view is *shown* and not by whether it
+       * has the focus: every tile on screen counts as visible (spec 2). `false` does not mean "keep
+       * tiles smooth" either. Electron implements it as "this page is always visible", so hiding the
+       * view never reaches the page, and videos behind the others went on decoding frames for nobody.
+       *
+       * Not switched per tile either: the hide that arrives while it is `false` is dropped and never
+       * repeated, and frames embedded from another site keep the value they were created with.
        */
-      backgroundThrottling: settings['splitView.throttleInactiveTiles'],
+      backgroundThrottling: true,
       /**
        * The zoom, ahead of the first paint — the only apply point there is before a document has
        * committed, because `setZoomFactor` acts on the origin a view is on and a view that has

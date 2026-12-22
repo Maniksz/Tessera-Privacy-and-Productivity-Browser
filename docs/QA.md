@@ -59,9 +59,11 @@ Systemauslastung prüfen.
 |---|---|---|
 | 2.1 | 2×2, vier 1080p-Streams, 10 Minuten laufen lassen | Keine Kachel friert ein oder läuft langsamer |
 | 2.2 | Kachel 3 fokussieren, Kachel 0 beobachten | Kachel 0 läuft mit unveränderter Bildrate weiter |
-| 2.3 | Fenster minimieren, 2 Minuten warten, wiederherstellen | Alle vier Streams laufen weiter, keiner hat pausiert |
+| 2.3 | Fenster minimieren, 2 Minuten warten, wiederherstellen | Streams mit Ton waren durchgehend zu hören; alle vier zeigen sofort wieder Bild, auch ein stummer |
 | 2.4 | Auf anderen virtuellen Desktop wechseln und zurück | wie 2.3 |
 | 2.5 | **Hardware-Dekodierung prüfen** | Siehe unten |
+| 2.6 | In einem Tab in der Entwicklerkonsole `setInterval(() => (document.title = document.visibilityState), 500)` ausführen, dann einen anderen Tab öffnen | Der Titel in der Tab-Leiste wechselt auf `hidden` und beim Zurückkehren auf `visible` |
+| 2.7 | Kachelansicht mit vier Streams weglegen, eine Minute warten, zurückholen | Ton läuft weiter, CPU und GPU sinken; danach zeigen alle vier wieder Bild |
 
 ### Hardware-Dekodierung verifizieren
 

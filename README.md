@@ -129,10 +129,10 @@ Chrome-UI alles. Der Smoke-Test prüft beide Tore an der laufenden Anwendung.
 Jede Kachel ist eine eigene `WebContentsView` mit eigenem Renderer-Prozess — echte
 unabhängige Ansicht, keine Vorschau.
 
-**Kacheln werden nicht gedrosselt.** Chromium drosselt Timer und Rendering in
-Inhalten, die es für im Hintergrund hält. In einem 2×2-Raster sieht Chromium drei von
-vier Kacheln als Hintergrund — genau die Videos, die der Nutzer anschaut. Deshalb
-`backgroundThrottling: false` pro View plus die entsprechenden Kommandozeilen-Schalter.
+**Sichtbare Kacheln werden nicht gedrosselt, unsichtbare Tabs schon.** Chromium richtet
+sich danach, ob eine View gezeigt wird, nicht danach, ob sie den Fokus hat. Alle Kacheln
+auf dem Bildschirm laufen deshalb ungebremst. Tabs ohne Kachel und weggelegte
+Kachelansichten bremst Chromium wie Hintergrund-Tabs in Chrome.
 
 **Vollbild bleibt in der Kachel.** Im Split-Layout wird das Fenster als nicht
 vollbildfähig markiert. Die Anfrage der Seite wird trotzdem honoriert:

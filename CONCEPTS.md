@@ -73,10 +73,13 @@ A loaded page belonging to a Window, listed in the tab strip. A Tab is not the s
 a Tile: a Tab is what is loaded, a Tile is where it is shown.
 *Avoid:* page, view
 
-A Tab keeps running whether or not a Tile displays it, which is what makes putting an
-Arrangement away non-destructive. Reordering the strip does not rearrange the Tiles, but
-the members of an Arrangement are one contiguous run in the strip, drawn as its single
-entry at the place of its first member and nested inside the run of its group.
+A Tab stays loaded whether or not a Tile displays it, which is what makes putting an
+Arrangement away non-destructive. Without a Tile it is slowed like a background tab in Chrome:
+sound goes on, a muted video may pause until the Tab is shown again.
+
+Reordering the strip does not rearrange the Tiles, but the members of an Arrangement are one
+contiguous run in the strip, drawn as its single entry at the place of its first member and
+nested inside the run of its group.
 
 ## Renderer roles
 

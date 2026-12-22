@@ -1051,12 +1051,15 @@ describe('sandbox rules', () => {
     expect(preload).toMatch(/role === 'chrome' \? 'chrome' : 'content'/)
   })
 
-  it('never turns background throttling on for a tab view', () => {
-    // Spec 2: unfocused tiles must keep playing. The value is read from settings,
-    // so the literal `true` would be a regression.
-    const tab = readFileSync(join(ROOT, 'src/main/browser/tab-view.ts'), 'utf8')
-    expect(tab).not.toMatch(/backgroundThrottling:\s*true/)
-    expect(tab).toMatch(/backgroundThrottling:\s*settings\[/)
+  it('never switches background throttling off for a tab, at creation or later', () => {
+    // Off means "always visible" to Electron, so a hidden tab's video keeps decoding. Tiles on screen
+    // do not need it: they are visible. What the view is built with is in `tab-throttling.test.ts`.
+    const browser = join(ROOT, 'src/main/browser')
+    for (const file of ['tab-view.ts', 'Tab.ts', 'BrowserWindowController.ts']) {
+      expect(readFileSync(join(browser, file), 'utf8'), file).not.toMatch(
+        /backgroundThrottling:\s*false|setBackgroundThrottling\(/
+      )
+    }
   })
 })
 

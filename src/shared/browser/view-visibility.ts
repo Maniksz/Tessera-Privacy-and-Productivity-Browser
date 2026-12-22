@@ -50,8 +50,8 @@ export function placeView(
 /**
  * Every tab's placement for one layout, in the tabs' own order.
  *
- * A tab no tile holds is hidden but stays loaded and keeps running (spec 2); a tile without a tab, or
- * naming one that is gone, places nothing.
+ * A tab no tile holds is hidden but stays loaded, slowed by Chromium like any hidden page; a tile
+ * without a tab, or naming one that is gone, places nothing.
  */
 export function planViews<T extends ViewSubject>(
   tiles: ReadonlyArray<{ tabId: string | null; rect: Rect | null; header?: boolean }>,
