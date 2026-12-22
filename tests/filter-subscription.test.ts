@@ -84,6 +84,7 @@ function blocks(subject: FilterSubscription, url: string): boolean {
     url,
     resourceType: 'script',
     documentUrl: 'https://site.example/page',
+    topUrl: 'https://site.example/page',
     method: 'GET',
     settings: defaultSettings(),
     webContentsId: null

@@ -375,6 +375,13 @@ export default defineConfig({
           branches: 100,
           statements: 100
         },
+        // Which page a request belongs to: a wrong answer here is a tracker taken for the page itself.
+        'src/main/session/request-page.ts': {
+          lines: 100,
+          functions: 100,
+          branches: 100,
+          statements: 100
+        },
         'src/main/session/headers.ts': {
           lines: 100,
           functions: 100,

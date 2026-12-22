@@ -13,7 +13,8 @@ import {
   type PermissionCheck,
   type PermissionRequestDetails
 } from './permission-policy.js'
-import { filterResponseHeaders, normalizeRequestHeaders } from './headers.js'
+import { filterRequestCookies, filterResponseHeaders, normalizeRequestHeaders } from './headers.js'
+import { documentUrlOf, topPageOf } from './request-page.js'
 
 /**
  * Session hardening (spec 4).
@@ -165,20 +166,28 @@ export function applySessionHardening(options: HardeningOptions): void {
   // webRequest event, so a second registration elsewhere would silently replace
   // this one — the same trap documented in `privacy/RequestPipeline.ts`.
   session.webRequest.onBeforeSendHeaders((details, callback) => {
-    const requestHeaders = normalizeRequestHeaders(
-      details.requestHeaders,
-      details.url,
-      getSettings()
+    const settings = getSettings()
+    const requestHeaders = filterRequestCookies(
+      normalizeRequestHeaders(details.requestHeaders, details.url, settings),
+      {
+        topUrl: topPageOf(details),
+        requestUrl: details.url,
+        resourceType: details.resourceType
+      },
+      settings
     )
     callback({ requestHeaders: { ...requestHeaders } })
   })
 
   session.webRequest.onHeadersReceived((details, callback) => {
     const received = flattenResponseHeaders(details.responseHeaders)
-    const documentUrl = details.frame?.url ?? null
     const responseHeaders = filterResponseHeaders(
       received,
-      { documentUrl, requestUrl: details.url },
+      {
+        topUrl: topPageOf(details),
+        requestUrl: details.url,
+        resourceType: details.resourceType
+      },
       getSettings()
     )
     /*
@@ -198,7 +207,7 @@ export function applySessionHardening(options: HardeningOptions): void {
     onResponse({
       url: details.url,
       resourceType: details.resourceType,
-      documentUrl,
+      documentUrl: documentUrlOf(details),
       webContentsId: details.webContentsId ?? null,
       statusCode: details.statusCode,
       referrer: details.referrer,

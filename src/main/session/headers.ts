@@ -1,4 +1,4 @@
-import { registrableDomain } from '@shared/url/domain.js'
+import { isSameSite, registrableDomain } from '@shared/url/domain.js'
 import type { SettingsSnapshot } from '@shared/settings/definitions.js'
 import {
   UNIFORM_IDENTITY,
@@ -154,30 +154,50 @@ export function normalizeRequestHeaders(
   return applyReferrerPolicy(next, requestUrl, settings['privacy.referrerPolicy'])
 }
 
+/** What decides whether a request's cookies are a third party's. */
+export interface CookieContext {
+  /** The page in the tab (`topPageOf`), never the frame that asked. `null` when it cannot be told. */
+  readonly topUrl: string | null
+  readonly requestUrl: string
+  /** Electron's resource type. */
+  readonly resourceType: string
+}
+
+/**
+ * Strips `Cookie` from requests to a third party (spec 4).
+ *
+ * The other half of `filterResponseHeaders`: a cookie stored while the user visited that site themselves
+ * would otherwise still identify them on every page that embeds it.
+ */
+export function filterRequestCookies(
+  headers: Headers,
+  context: CookieContext,
+  settings: SettingsSnapshot
+): Headers {
+  return blocksCookies(context, settings) ? withoutHeader({ ...headers }, 'cookie') : headers
+}
+
 /**
  * Strips `Set-Cookie` from cross-site responses (spec 4).
  *
  * Site comparison uses the registrable domain, so `a.example.com` setting a cookie
- * for a document on `b.example.com` is first-party and survives, while a genuine
+ * for a page on `b.example.com` is first-party and survives, while a genuine
  * third party does not.
  */
 export function filterResponseHeaders(
   headers: Headers,
-  context: { documentUrl: string | null; requestUrl: string },
+  context: CookieContext,
   settings: SettingsSnapshot
 ): Headers {
-  if (!settings['privacy.blockThirdPartyCookies']) return headers
-  if (context.documentUrl === null) return headers
-  if (isSameSite(context.documentUrl, context.requestUrl)) return headers
-  return withoutHeader({ ...headers }, 'set-cookie')
+  return blocksCookies(context, settings) ? withoutHeader({ ...headers }, 'set-cookie') : headers
 }
 
-export function isSameSite(a: string, b: string): boolean {
-  try {
-    return registrableDomain(new URL(a).hostname) === registrableDomain(new URL(b).hostname)
-  } catch {
-    // Unknown provenance is treated as cross-site: the stricter reading is the
-    // one that cannot leak.
-    return false
-  }
+function blocksCookies(context: CookieContext, settings: SettingsSnapshot): boolean {
+  if (!settings['privacy.blockThirdPartyCookies']) return false
+  // A navigation is its own page. Its frame can still name the one being left, and comparing with that
+  // would take the session cookie from every sign-in that crosses sites.
+  if (context.resourceType === 'mainFrame') return false
+  // Workers and the browser's own fetches have no page to be a third party to.
+  if (context.topUrl === null) return false
+  return !isSameSite(context.topUrl, context.requestUrl)
 }

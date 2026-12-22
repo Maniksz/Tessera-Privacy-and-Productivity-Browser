@@ -13,6 +13,7 @@ import {
   httpsExemptionsFor,
   type ContinueGrant
 } from './https-exemptions.js'
+import { documentUrlOf, topPageOf } from '../session/request-page.js'
 
 /**
  * The single network interception point (spec 4).
@@ -54,8 +55,10 @@ export interface RequestContext {
   url: string
   /** Electron's resource type: `mainFrame`, `subFrame`, `script`, `image`, … */
   resourceType: string
-  /** Top-level document URL this request belongs to, when known. */
+  /** The frame that made the request, when known: what filter lists mean by the document. */
   documentUrl: string | null
+  /** The page in the tab, when known: what the user means by "this site" (`topPageOf`). */
+  topUrl: string | null
   method: string
   settings: SettingsSnapshot
   /** The view that made the request, which a continue token is bound to. `null` for none (a worker). */
@@ -222,12 +225,13 @@ function blockerStage(engine: FilterListEngine | null): RequestStage {
     isEnabled: (settings) => settings['privacy.blockerEnabled'] && engine !== null,
     /*
       The per-site off switch is checked here rather than in `isEnabled`, and not by choice: `isEnabled`
-      is handed the settings alone, while whether a site is exempt depends on which *document* the
+      is handed the settings alone, while whether a site is exempt depends on which *page* the
       request belongs to. That is in the context.
 
-      `documentUrl` is the top-level document, not the request's own address, which is the whole point —
+      `topUrl` is the page in the tab, not the request's own address, which is the whole point —
       an exemption for `example.com` has to cover the third-party advert host the page pulls in, or it
-      exempts nothing that matters. The one case it cannot answer is a request whose document is unknown
+      exempts nothing that matters. Nor is it `documentUrl`: an advert's iframe asks under its own
+      address, on a page the user exempted. The one case it cannot answer is a request whose page is unknown
       (`null`), and there the exemption does not apply: filtering is the default and an unattributable
       request is not evidence that the user asked for less of it.
 
@@ -235,7 +239,7 @@ function blockerStage(engine: FilterListEngine | null): RequestStage {
       stages keep running.
     */
     evaluate: (context) => {
-      if (filteringExemptFor(context.documentUrl, context.settings['privacy.blockerOffForSites'])) {
+      if (filteringExemptFor(context.topUrl, context.settings['privacy.blockerOffForSites'])) {
         return { action: 'continue' }
       }
       return engine?.matches(context)
@@ -447,6 +451,7 @@ interface RequestFacts {
   readonly url: string
   readonly resourceType: string
   readonly documentUrl: string | null
+  readonly topUrl: string | null
   readonly method: string
   readonly webContentsId: number | null
   /** Derived once, while the kill switch is active: `undefined` when it was not, `null` if unguarded. */
@@ -633,13 +638,13 @@ function intercept(
       Copied before anything is awaited.
 
       `details.frame` is a live renderer-owned object, and a main frame may well be gone by the time a
-      held request resumes — asking a disposed frame for its URL throws, in a listener every request in
-      the browser passes through.
+      held request resumes. `request-page.ts` answers `null` for one that is gone already.
     */
     const facts: RequestFacts = {
       url: details.url,
       resourceType: details.resourceType,
-      documentUrl: details.frame?.url ?? null,
+      documentUrl: documentUrlOf(details),
+      topUrl: topPageOf(details),
       method: details.method,
       webContentsId: details.webContentsId ?? null,
       originKey: killSwitchActive(wiring.getSettings()) ? originKey(details.url) : undefined
