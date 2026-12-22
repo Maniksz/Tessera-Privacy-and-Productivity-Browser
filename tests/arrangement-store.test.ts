@@ -782,10 +782,38 @@ describe('ArrangementStore migrating a version-1 file (KTD15, step 1)', () => {
   })
 })
 
-describe('a private window stores nothing', () => {
-  it('hands a normal window the store itself', async () => {
+describe('a book held while its window closes', () => {
+  it('replays a created and a changed view without undoing another window', async () => {
     const { store } = await openStore()
-    expect(store.bookFor('normal')).toBe(store)
+    const closing = store.bookFor('normal')
+    const other = store.bookFor('normal')
+    const own = windowWith('tab-1', 'tab-2', 'tab-3')
+    closing.hold()
+    const id = closing.create({ layoutId: '1x2', seats: ['tab-1', 'tab-2'] }, own)
+    closing.update(id!, { seats: ['tab-1', 'tab-3'] }, own)
+    other.create({ layoutId: '1x2', seats: ['tab-8', 'tab-9'] }, windowWith('tab-8', 'tab-9'))
+    expect(store.list().map((view) => view.seats)).toEqual([['tab-8', 'tab-9']])
+
+    closing.release()
+
+    expect(store.list().map((view) => view.seats)).toEqual([
+      ['tab-8', 'tab-9'],
+      ['tab-1', 'tab-3']
+    ])
+    expect(store.list()[1]?.id).toBe(id)
+  })
+})
+
+describe('a private window stores nothing', () => {
+  it('hands every normal window a book over the one document', async () => {
+    const { store } = await openStore()
+    const book = store.bookFor('normal')
+    store.create({ layoutId: '1x2', seats: ['tab-1', 'tab-2'] }, windowWith('tab-1', 'tab-2'))
+    book.create({ layoutId: '1x2', seats: ['tab-3', 'tab-4'] }, windowWith('tab-3', 'tab-4'))
+
+    expect(book.list()).toHaveLength(2)
+    expect(store.list()).toEqual(book.list())
+    expect(store.bookFor('normal').list()).toEqual(book.list())
   })
 
   it('never touches the file, however much a private window does', async () => {

@@ -648,9 +648,15 @@ describe('the step from version 1 to 2', () => {
 })
 
 describe('a private window stores nothing', () => {
-  it('hands a normal window the store itself', async () => {
+  it('hands every normal window a book over the one document', async () => {
     const { store } = await openStore()
-    expect(store.bookFor('normal')).toBe(store)
+    const book = store.bookFor('normal')
+    store.create({ tabIds: ['tab-1', 'tab-2'], name: 'Geschenke' })
+    book.create({ tabIds: ['tab-3', 'tab-4'], name: 'Geschenke' })
+
+    expect(book.list()).toHaveLength(2)
+    expect(store.list()).toEqual(book.list())
+    expect(store.bookFor('normal').list()).toEqual(book.list())
   })
 
   it('never touches the file, however much a private window does', async () => {
