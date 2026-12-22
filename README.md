@@ -106,6 +106,8 @@ Code:
 
 - **Schutz mit Grenzen.** Der Fingerabdruck wird in eingebetteten Rahmen und Workern nicht
   vereinheitlicht. Eine Trennung der Daten pro Website und eine Phishing-Liste fehlen.
+- **Verschlüsselung unter Linux.** Ohne echten Schlüsselspeicher des Systems startet ein neues Profil
+  unverschlüsselt und sagt das.
 - **Kamera, Mikrofon und Bildschirmfreigabe** sind für Websites standardmäßig gesperrt. Das ist Absicht.
 - **Schalter ohne Wirkung.** Position der Tab-Leiste, Vorschläge der Suchmaschine, Datentrennung pro
   Website, Schutz vor Schadsoftware und Rechtschreibsprachen tun noch nichts.
