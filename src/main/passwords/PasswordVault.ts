@@ -1,4 +1,4 @@
-import { copyFile, rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { parseChromePasswordCsv, type ChromeImportResult } from '@shared/passwords/chrome-import.js'
 import {
@@ -146,6 +146,12 @@ export class PasswordVault implements AutofillVault, ImportTarget {
   #sweep: ReturnType<typeof setInterval> | null = null
   /** The lock still writing, if any. See `lock` and `flush`. */
   #locking: Promise<void> | null = null
+  /** How often `lock` was called. What was asked for before a lock must not outlive it. */
+  #locks = 0
+  /** The last write of the key file, settled either way. A lock waits for it; see `#rewrapKey`. */
+  #keyWrite: Promise<void> = Promise.resolve()
+  /** The last of the operations that must not overlap, settled either way. See `#exclusive`. */
+  #operations: Promise<void> = Promise.resolve()
 
   private constructor(options: PasswordVaultOptions) {
     this.#options = options
@@ -262,20 +268,24 @@ export class PasswordVault implements AutofillVault, ImportTarget {
    * start". `resetVault` is the way out for a user who has genuinely lost the key.
    */
   /**
-   * Opens the document with this vault key. Answers whether it worked.
+   * Opens the document with this vault key. Answers whether it worked, or what stopped it.
    *
-   * The boolean is not decoration. Callers used to read `this.#store` back afterwards, and TypeScript keeps a
+   * The answer is not decoration. Callers used to read `this.#store` back afterwards, and TypeScript keeps a
    * private field's narrowing across a method call — so a guard that genuinely catches a failed open looked dead
    * to the compiler and to the linter. Returning the outcome removes the unsoundness rather than silencing the
    * warning it produced, which would have meant deleting a real check.
+   *
+   * `locked` is a lock that came while the document was being read; nothing is wrong with the document.
    */
-  async #openStore(key: Uint8Array): Promise<boolean> {
+  async #openStore(key: Uint8Array): Promise<'opened' | 'unreadable' | 'locked'> {
+    const locks = this.#locks
+    let store: PasswordStore
     const codec = createVaultDocumentCodec({
       vaultKey: key,
       previous: this.#options.previousCodec
     })
     try {
-      this.#store = await PasswordStore.open({
+      store = await PasswordStore.open({
         filePath: this.#options.documentPath,
         codec,
         ...(this.#options.generateId === undefined ? {} : { generateId: this.#options.generateId }),
@@ -287,12 +297,38 @@ export class PasswordVault implements AutofillVault, ImportTarget {
       console.warn('[passwords] the vault document could not be decrypted; the vault stays locked')
       this.#unreadable = true
       key.fill(0)
-      return false
+      return 'unreadable'
     }
+    if (this.#locks !== locks) {
+      key.fill(0)
+      return 'locked'
+    }
+    this.#store = store
     this.#key = key
     this.#unreadable = false
     this.#noteActivity()
-    return true
+    return 'opened'
+  }
+
+  /**
+   * Runs one operation after the ones already asked for.
+   *
+   * Unlocking, changing the master password, resetting and copying each read `#file` or `#key`, wait
+   * for a derivation or the disk, and act on what they read. Overlapped, a reset in that wait leaves
+   * the other one holding the *old* key: it writes that key over the new vault's, or opens the new
+   * vault with it, and the next start can read nothing.
+   *
+   * `lock` is deliberately not one of them. It has to take effect at the moment it is called and not
+   * a second later, so an unlock and a password change remember `#locks` from when they were asked
+   * for, and give up when it has moved.
+   */
+  #exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.#operations.then(operation)
+    this.#operations = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
   }
 
   // --- the lock ---------------------------------------------------------------
@@ -331,10 +367,19 @@ export class PasswordVault implements AutofillVault, ImportTarget {
    * Opens the vault with a master password.
    *
    * The candidate is used and dropped. It is not stored, not logged, and not echoed in any reply —
-   * the outcome is one of four words, which is why `UnlockOutcome` is a union of values rather than a
+   * the outcome is one of five words, which is why `UnlockOutcome` is a union of values rather than a
    * thrown error carrying a message.
    */
-  async unlock(masterPassword: string): Promise<UnlockOutcome> {
+  unlock(masterPassword: string): Promise<UnlockOutcome> {
+    const locks = this.#locks
+    return this.#exclusive(() => this.#unlock(masterPassword, locks))
+  }
+
+  async #unlock(masterPassword: string, locks: number): Promise<UnlockOutcome> {
+    // A lock still writing: the document on disk is the one from before it, and a store opened on
+    // that would write the lock's changes away again.
+    const locking = this.#locking
+    if (locking !== null) await locking
     if (this.#store !== null) return this.#hasMasterPassword() ? 'unlocked' : 'not-protected'
     if (this.#unreadable) return 'unreadable'
     const file = this.#file
@@ -356,7 +401,12 @@ export class PasswordVault implements AutofillVault, ImportTarget {
       throw error
     }
 
-    if (!(await this.#openStore(key))) return 'unreadable'
+    if (this.#locks !== locks) {
+      key.fill(0)
+      return 'locked'
+    }
+    const opened = await this.#openStore(key)
+    if (opened !== 'opened') return opened
     return file.kdf === null ? 'not-protected' : 'unlocked'
   }
 
@@ -377,14 +427,18 @@ export class PasswordVault implements AutofillVault, ImportTarget {
    * found no store either and zeroed the key straight away, which is the buffer the first lock's
    * write was about to seal with. So each lock takes the key it will zero at the moment it is called,
    * and waits for any lock before it, and the latest is kept for `flush` to wait on.
+   *
+   * A key file already being written is waited for too, so that once a lock has finished nothing of
+   * the vault changes on disk any more. One not yet being written never will be; see `#rewrapKey`.
    */
   lock(): Promise<void> {
     const store = this.#store
     const key = this.#key
+    this.#locks += 1
     this.#store = null
     this.#key = null
     this.#lastActivityAt = null
-    const locking = this.#finishLock(this.#locking, store, key)
+    const locking = this.#finishLock(this.#locking, this.#keyWrite, store, key)
     this.#locking = locking
     void locking.then(() => {
       if (this.#locking === locking) this.#locking = null
@@ -394,11 +448,13 @@ export class PasswordVault implements AutofillVault, ImportTarget {
 
   async #finishLock(
     previous: Promise<void> | null,
+    keyWrite: Promise<void>,
     store: PasswordStore | null,
     key: Uint8Array | null
   ): Promise<void> {
-    // Cannot reject: the store reports a failed write rather than throwing it, and every listener
-    // below is caught. So waiting on it never stops this lock from dropping its own key.
+    // Cannot reject: the store reports a failed write rather than throwing it, every listener below
+    // is caught, and `#keyWrite` settles either way. So waiting on it never stops this lock from
+    // dropping its own key.
     if (previous !== null) await previous
     if (store !== null) await store.flush()
     // Zeroed here rather than through `#dropKey`, which would reach whatever key an unlock since has
@@ -412,6 +468,8 @@ export class PasswordVault implements AutofillVault, ImportTarget {
         console.error('[passwords] a lock listener threw:', error)
       }
     }
+    // Last, because it seals with a copy: neither the key nor a listener has to wait for the disk.
+    await keyWrite
   }
 
   /**
@@ -495,14 +553,38 @@ export class PasswordVault implements AutofillVault, ImportTarget {
    * The current password is verified by *opening the stored file with it*, not by comparing it to
    * anything — there is nothing to compare it to, and that is the design. It costs one derivation,
    * which is the same half-second the unlock costs and for the same reason.
+   *
+   * ## When a lock arrives in the middle
+   *
+   * It zeroes the live key buffer, and this waits for up to two derivations. So the wrap works on a
+   * copy, which is overwritten on every way out — wrapping the live buffer once sealed thirty-two zero
+   * bytes under the new password and lost the vault. The copy alone would still let a locked vault
+   * write a key file, so the lock wins: `locked`, and the old password stays in force.
    */
-  async setMasterPassword(request: {
+  setMasterPassword(request: {
     readonly current: string | null
     readonly next: string | null
   }): Promise<MasterPasswordOutcome> {
+    const locks = this.#locks
+    return this.#exclusive(async () => {
+      if (this.#key === null || this.#locks !== locks) return 'locked'
+      const key = Uint8Array.from(this.#key)
+      try {
+        return await this.#changeMasterPassword(request, key, locks)
+      } finally {
+        key.fill(0)
+      }
+    })
+  }
+
+  /** @param key a copy, which a lock does not reach; `locks` is what says that one came. */
+  async #changeMasterPassword(
+    request: { readonly current: string | null; readonly next: string | null },
+    key: Uint8Array,
+    locks: number
+  ): Promise<MasterPasswordOutcome> {
     const file = this.#file
-    const key = this.#key
-    if (file === null || key === null || this.#store === null) return 'locked'
+    if (file === null) return 'locked'
     const hadMasterPassword = file.kdf !== null
 
     if (hadMasterPassword) {
@@ -513,24 +595,25 @@ export class PasswordVault implements AutofillVault, ImportTarget {
           safeStorage: this.#options.safeStorage,
           masterPassword: request.current
         })
-        // Proof only. Dropped immediately rather than used, so there is never a second live copy of
-        // the vault key in this process.
+        // Proof only. Dropped immediately rather than used: the copy this operation works on is the
+        // only one it needs.
         proof.fill(0)
       } catch (error) {
         if (error instanceof WrongMasterPasswordError) return 'wrong-password'
         if (error instanceof VaultKeyUnreadableError) return 'locked'
         throw error
       }
+      // Locked during the proof. `#rewrapKey` would notice too, but only after another derivation.
+      if (this.#locks !== locks) return 'locked'
     }
 
     if (request.next === null) {
       if (!hadMasterPassword) return 'not-protected'
-      await this.#rewrapKey(key, null)
-      return 'removed'
+      return (await this.#rewrapKey(key, null, locks)) ? 'removed' : 'locked'
     }
 
     if (assessMasterPassword(request.next) !== null) return 'rejected'
-    await this.#rewrapKey(key, request.next)
+    if (!(await this.#rewrapKey(key, request.next, locks))) return 'locked'
     return hadMasterPassword ? 'changed' : 'set'
   }
 
@@ -542,16 +625,31 @@ export class PasswordVault implements AutofillVault, ImportTarget {
    * one claiming a wrapping that no longer exists. That is a visible change of protection level — the
    * page renders it from `status()` — and it is the right way round: silently claiming the key store
    * still helps would be the lie.
+   *
+   * Between the check and the start of the write there is no `await`, and that is what orders this
+   * against `lock`: a lock before the check means no write, and one after it finds `#keyWrite` and
+   * waits for it.
+   *
+   * @returns false, with the key file untouched, when the vault was locked before the write began
    */
-  async #rewrapKey(key: Uint8Array, masterPassword: string | null): Promise<void> {
+  async #rewrapKey(
+    key: Uint8Array,
+    masterPassword: string | null,
+    locks: number
+  ): Promise<boolean> {
     const file = await wrapVaultKey({
       key,
       safeStorage: this.#options.safeStorage,
       masterPassword
     })
-    await writeVaultKeyFile(this.#options.keyFilePath, file)
-    this.#file = file
+    if (this.#locks !== locks) return false
+    const writing = writeVaultKeyFile(this.#options.keyFilePath, file).then(() => {
+      this.#file = file
+    })
+    this.#keyWrite = writing.catch(() => undefined)
+    await writing
     this.#noteActivity()
+    return true
   }
 
   /**
@@ -577,16 +675,26 @@ export class PasswordVault implements AutofillVault, ImportTarget {
    * Flushed first, so the copy includes writes still sitting in the debounce timer rather than being a
    * version of the vault from thirty seconds ago.
    *
+   * Only the reading takes its turn in `#exclusive`. The folder is the user's choice and can be a
+   * network share that has stopped answering, and no unlock may have to wait for that.
+   *
    * @returns how many files were written. Zero means there was nothing to keep, and the caller must then
    *   *not* discard anything — see `PasswordApi.resetVault`.
    */
   async copyTo(directory: string): Promise<number> {
+    const files = await this.#exclusive(() => this.#readSealedFiles())
+    for (const { name, bytes } of files) {
+      await writeFile(join(directory, name), bytes, { mode: 0o600 })
+    }
+    return files.length
+  }
+
+  async #readSealedFiles(): Promise<Array<{ name: string; bytes: Uint8Array }>> {
     await this.flush()
-    let written = 0
+    const files: Array<{ name: string; bytes: Uint8Array }> = []
     for (const source of [this.#options.documentPath, this.#options.keyFilePath]) {
       try {
-        await copyFile(source, join(directory, basename(source)))
-        written += 1
+        files.push({ name: basename(source), bytes: await readFile(source) })
       } catch (error) {
         /*
           A missing source is not an error here: a vault that has never been written has no document, and
@@ -597,7 +705,7 @@ export class PasswordVault implements AutofillVault, ImportTarget {
         if ((error as { code?: string }).code !== 'ENOENT') throw error
       }
     }
-    return written
+    return files
   }
 
   /**
@@ -615,15 +723,23 @@ export class PasswordVault implements AutofillVault, ImportTarget {
    *
    * @returns false when the confirmation token is wrong, so an empty or mistaken invoke cannot delete anything
    */
-  async resetVault(confirmation: string): Promise<boolean> {
+  resetVault(confirmation: string): Promise<boolean> {
+    return this.#exclusive(() => this.#resetVault(confirmation))
+  }
+
+  async #resetVault(confirmation: string): Promise<boolean> {
     if (confirmation !== RESET_VAULT_CONFIRMATION) return false
     // A lock still writing would rename the old document back in after the deletions below, sealed
     // under a key the new vault does not have. See `lock`.
     const locking = this.#locking
     if (locking !== null) await locking
 
+    const store = this.#store
     this.#store = null
     this.#lastActivityAt = null
+    // An open vault's store may have a write waiting or on its way, and that would do the same.
+    // Before the key goes, because a write on its way is still sealing with it.
+    if (store !== null) await store.abandon()
     this.#dropKey()
     this.#file = null
     this.#unreadable = false

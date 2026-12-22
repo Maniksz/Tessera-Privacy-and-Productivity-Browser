@@ -1,4 +1,6 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, renameSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -863,6 +865,412 @@ describe('a lock on the way out', () => {
     expect(vault.create({ url: SITE, username: 'alice', password: SECRET })).toBe('created')
     await vault.flush()
     expect(isSealedDocument(await readFile(documentPath))).toBe(true)
+  })
+})
+
+describe('an operation that something else interrupts', () => {
+  /*
+    A master-password change takes about a second, and almost all of it is spent waiting for scrypt.
+    A lock in that second used to overwrite the very buffer the change was about to wrap: the answer
+    was `changed`, and `passwords.key` held thirty-two zero bytes that no password turns back into the
+    key of the document beside it. Every credential was lost.
+
+    What is asserted is therefore never the call's own word but what the *next start* finds: a second
+    vault over the same files, opened with the password the outcome says is in force.
+  */
+
+  interface Hooks {
+    /** Runs inside the proof of the current password, before its derivation. */
+    onDecrypt: () => void
+    /** Runs inside the wrap, after its derivation and before the key file is written. */
+    onEncrypt: () => void
+  }
+
+  function hookedKeystore(): { safeStorage: SafeStorageLike; hooks: Hooks } {
+    const keystore = fakeKeystore()
+    const hooks: Hooks = { onDecrypt: () => {}, onEncrypt: () => {} }
+    return {
+      hooks,
+      safeStorage: {
+        isEncryptionAvailable: () => keystore.isEncryptionAvailable(),
+        encryptString: (plainText) => {
+          hooks.onEncrypt()
+          return keystore.encryptString(plainText)
+        },
+        decryptString: (encrypted) => {
+          hooks.onDecrypt()
+          return keystore.decryptString(encrypted)
+        }
+      }
+    }
+  }
+
+  const TRANSITIONS = {
+    set: { current: null, next: MASTER, done: 'set' },
+    change: { current: MASTER, next: NEXT_MASTER, done: 'changed' },
+    remove: { current: MASTER, next: null, done: 'removed' }
+  } as const
+
+  type Moment =
+    'at once' | 'in the proof' | 'in the derivation' | 'before the write' | 'in the write'
+
+  it.each<{ transition: keyof typeof TRANSITIONS; moment: Moment; outcome: 'locked' | 'done' }>([
+    { transition: 'set', moment: 'at once', outcome: 'locked' },
+    { transition: 'set', moment: 'in the derivation', outcome: 'locked' },
+    { transition: 'set', moment: 'before the write', outcome: 'locked' },
+    { transition: 'set', moment: 'in the write', outcome: 'done' },
+    { transition: 'change', moment: 'at once', outcome: 'locked' },
+    { transition: 'change', moment: 'in the proof', outcome: 'locked' },
+    { transition: 'change', moment: 'in the derivation', outcome: 'locked' },
+    { transition: 'change', moment: 'before the write', outcome: 'locked' },
+    { transition: 'change', moment: 'in the write', outcome: 'done' },
+    { transition: 'remove', moment: 'at once', outcome: 'locked' },
+    { transition: 'remove', moment: 'in the proof', outcome: 'locked' },
+    { transition: 'remove', moment: 'before the write', outcome: 'locked' },
+    { transition: 'remove', moment: 'in the write', outcome: 'done' }
+  ])(
+    'keeps the vault readable when a lock lands $moment of a $transition',
+    async ({ transition, moment, outcome }) => {
+      const { current, next, done } = TRANSITIONS[transition]
+      const where = await profile()
+      const { safeStorage, hooks } = hookedKeystore()
+      if (current !== null) {
+        await seedMasterProtected({ profile: where, safeStorage, masterPassword: current })
+      }
+      const { vault } = await openVault({ profile: where, safeStorage, debounceMs: 60_000 })
+      if (current !== null) expect(await vault.unlock(current)).toBe('unlocked')
+      expect(vault.create({ url: SITE, username: 'alice', password: SECRET })).toBe('created')
+      await vault.flush()
+      // Still in the debounce, so the lock has a document to seal with the key it is about to drop.
+      expect(vault.create({ url: SITE, username: 'bob', password: 'pending' })).toBe('created')
+      const before = await readFile(where.keyFilePath)
+
+      // The key file as each lock left it. One entry, unless a hook ran twice or not at all.
+      const locks: Promise<Buffer>[] = []
+      const lock = (): void => {
+        locks.push(vault.lock().then(() => readFile(where.keyFilePath)))
+      }
+      if (moment === 'in the proof') hooks.onDecrypt = lock
+      if (moment === 'before the write') hooks.onEncrypt = lock
+      // One turn of the event loop later the write has begun, and its `fsync` has not come back.
+      if (moment === 'in the write') hooks.onEncrypt = () => void setImmediate(lock)
+
+      const changing = vault.setMasterPassword({ current, next })
+      if (moment === 'at once') lock()
+      // The proof is cheap here and the wrap is not: by now only the wrap's derivation is running.
+      if (moment === 'in the derivation') setTimeout(lock, 60)
+
+      expect(await changing).toBe(outcome === 'done' ? done : 'locked')
+      const [keyFileOnceLocked, ...others] = await Promise.all(locks)
+      expect(others).toEqual([])
+      hooks.onDecrypt = () => {}
+      hooks.onEncrypt = () => {}
+
+      const after = await readFile(where.keyFilePath)
+      expect(after.equals(before)).toBe(outcome === 'locked')
+      expect(keyFileOnceLocked, 'a locked vault wrote a key file').toEqual(after)
+      expect(vault.isUnlocked()).toBe(false)
+
+      const inForce = outcome === 'done' ? next : current
+      const nextStart = await openVault({ profile: where, safeStorage })
+      for (const opened of [nextStart.vault, vault]) {
+        if (!opened.isUnlocked()) {
+          expect(await opened.unlock(inForce ?? '')).toBe(
+            inForce === null ? 'not-protected' : 'unlocked'
+          )
+        }
+        expect(opened.secretOf('pw-1')).toBe(SECRET)
+        expect(opened.secretOf('pw-2')).toBe('pending')
+      }
+    }
+  )
+
+  it.each(['set', 'change', 'remove'] as const)(
+    'keeps the vault readable when a lock follows a finished %s',
+    async (transition) => {
+      const { current, next, done } = TRANSITIONS[transition]
+      const where = await profile()
+      const safeStorage = fakeKeystore()
+      if (current !== null) {
+        await seedMasterProtected({ profile: where, safeStorage, masterPassword: current })
+      }
+      const { vault } = await openVault({ profile: where, safeStorage, debounceMs: 60_000 })
+      if (current !== null) expect(await vault.unlock(current)).toBe('unlocked')
+      expect(vault.create({ url: SITE, username: 'alice', password: SECRET })).toBe('created')
+
+      expect(await vault.setMasterPassword({ current, next })).toBe(done)
+      await vault.lock()
+
+      const { vault: nextStart } = await openVault({ profile: where, safeStorage })
+      if (next !== null) expect(await nextStart.unlock(next)).toBe('unlocked')
+      expect(nextStart.secretOf('pw-1')).toBe(SECRET)
+    }
+  )
+
+  it('has a lock wait for a key file that is already being written', async () => {
+    // A document from a newer version is never written, so the lock has no write of its own to hide
+    // behind: without waiting it is over long before the key file is in place.
+    const where = await profile()
+    const { safeStorage, hooks } = hookedKeystore()
+    await openVault({ profile: where, safeStorage })
+    await writeFile(where.documentPath, JSON.stringify({ ...seededDocument(), version: 2 }))
+    const { vault } = await openVault({ profile: where, safeStorage })
+    const locks: Promise<Buffer>[] = []
+    hooks.onEncrypt = () =>
+      void setImmediate(() => {
+        locks.push(vault.lock().then(() => readFile(where.keyFilePath)))
+      })
+
+    expect(await vault.setMasterPassword({ current: null, next: MASTER })).toBe('set')
+
+    expect(await Promise.all(locks)).toEqual([await readFile(where.keyFilePath)])
+  })
+
+  it('finishes a lock, and stays on the old password, when the key file cannot be written', async () => {
+    const where = await profile()
+    const { safeStorage, hooks } = hookedKeystore()
+    const { vault } = await openVault({ profile: where, safeStorage })
+    expect(vault.create({ url: SITE, username: 'alice', password: SECRET })).toBe('created')
+    await vault.flush()
+    const kept = `${where.keyFilePath}-kept`
+    const locks: Promise<void>[] = []
+    hooks.onEncrypt = () => {
+      // A directory in the key file's place is what makes the rename fail.
+      renameSync(where.keyFilePath, kept)
+      mkdirSync(where.keyFilePath)
+      setImmediate(() => {
+        locks.push(vault.lock())
+      })
+    }
+
+    await expect(vault.setMasterPassword({ current: null, next: MASTER })).rejects.toThrow()
+    expect(await Promise.all(locks)).toEqual([undefined])
+
+    expect(vault.isUnlocked()).toBe(false)
+    expect(vault.status().protection).toBe('keystore')
+    await rm(where.keyFilePath, { recursive: true })
+    await rename(kept, where.keyFilePath)
+    const { vault: nextStart } = await openVault({ profile: where, safeStorage })
+    expect(nextStart.secretOf('pw-1')).toBe(SECRET)
+  })
+
+  it('lets only the first of two changes made at once through', async () => {
+    // Both used to be checked against the same old file, and the last write won: somebody was told
+    // `set` for a password that opens nothing.
+    const where = await profile()
+    const safeStorage = fakeKeystore()
+    const { vault } = await openVault({ profile: where, safeStorage })
+
+    const outcomes = await Promise.all([
+      vault.setMasterPassword({ current: null, next: MASTER }),
+      vault.setMasterPassword({ current: null, next: NEXT_MASTER })
+    ])
+
+    expect(outcomes).toEqual(['set', 'wrong-password'])
+    const { vault: nextStart } = await openVault({ profile: where, safeStorage })
+    expect(await nextStart.unlock(MASTER)).toBe('unlocked')
+  })
+
+  it('does not write the old key over the vault a reset has just made', async () => {
+    const where = await profile()
+    const safeStorage = fakeKeystore()
+    const { vault } = await openVault({ profile: where, safeStorage })
+
+    const changing = vault.setMasterPassword({ current: null, next: MASTER })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(await vault.resetVault(RESET_VAULT_CONFIRMATION)).toBe(true)
+    await changing
+    expect(vault.create({ url: SITE, username: 'bob', password: 'after-reset' })).toBe('created')
+    await vault.flush()
+
+    const { vault: nextStart } = await openVault({ profile: where, safeStorage })
+    expect(nextStart.isUnlocked()).toBe(true)
+    expect(nextStart.list().map((entry) => entry.username)).toEqual(['bob'])
+  })
+
+  it('does not open the vault a reset has just made with the key from before it', async () => {
+    const where = await profile()
+    const safeStorage = fakeKeystore()
+    const file = await wrapVaultKey({ key: newVaultKey(), safeStorage, masterPassword: MASTER })
+    await writeVaultKeyFile(where.keyFilePath, file)
+    const { vault } = await openVault({ profile: where, safeStorage })
+
+    const unlocking = vault.unlock(MASTER)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(await vault.resetVault(RESET_VAULT_CONFIRMATION)).toBe(true)
+    await unlocking
+    expect(vault.create({ url: SITE, username: 'bob', password: 'after-reset' })).toBe('created')
+    await vault.flush()
+
+    const { vault: nextStart } = await openVault({ profile: where, safeStorage })
+    expect(nextStart.isUnlocked()).toBe(true)
+    expect(nextStart.list().map((entry) => entry.username)).toEqual(['bob'])
+  })
+
+  it.each([
+    { write: 'waiting in the debounce', debounceMs: 40 },
+    { write: 'already on its way', debounceMs: 0 }
+  ])(
+    'does not let a write $write bring the document back after a reset',
+    async ({ debounceMs }) => {
+      // The old store was dropped with its timer still running. It then sealed the old document under
+      // the zeroed key, over the new vault.
+      const where = await profile()
+      const safeStorage = fakeKeystore()
+      const { vault } = await openVault({ profile: where, safeStorage, debounceMs })
+      expect(vault.create({ url: SITE, username: 'alice', password: SECRET })).toBe('created')
+
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        expect(await vault.resetVault(RESET_VAULT_CONFIRMATION)).toBe(true)
+        await new Promise((resolve) => setTimeout(resolve, 120))
+        // A write the reset did not wait for has its temporary deleted under it, and says so.
+        expect(errors).not.toHaveBeenCalled()
+      } finally {
+        errors.mockRestore()
+      }
+
+      expect(await readdir(where.dir)).toEqual(['passwords.key'])
+    }
+  )
+
+  it('stays locked when the lock lands while an unlock is stretching the password', async () => {
+    /*
+      The last window closing within the half-second after the password was typed. The lock found
+      nothing to let go of, and the unlock then opened a vault with no window left in front of it.
+    */
+    const where = await profile()
+    const safeStorage = fakeKeystore()
+    await seedMasterProtected({ profile: where, safeStorage, masterPassword: MASTER })
+    const { vault } = await openVault({ profile: where, safeStorage })
+
+    const unlocking = vault.unlock(MASTER)
+    // Queued behind the unlock and asked for before the lock, so it must not write a key file either.
+    const changing = vault.setMasterPassword({ current: MASTER, next: NEXT_MASTER })
+    const before = await readFile(where.keyFilePath)
+    await vault.lock()
+
+    expect(await unlocking).toBe('locked')
+    expect(await changing).toBe('locked')
+    expect(vault.isUnlocked()).toBe(false)
+    expect((await readFile(where.keyFilePath)).equals(before)).toBe(true)
+    // Only what was asked for before the lock is refused.
+    expect(await vault.unlock(MASTER)).toBe('unlocked')
+  })
+
+  it('stays locked when the lock lands while an unlock is reading the document', async () => {
+    const where = await profile()
+    const safeStorage = fakeKeystore()
+    await seedMasterProtected({ profile: where, safeStorage, masterPassword: MASTER })
+    await writeFile(where.documentPath, JSON.stringify(seededDocument()))
+    const locks: Promise<void>[] = []
+    const { vault } = await openVault({
+      profile: where,
+      safeStorage,
+      previousCodec: {
+        ...plainJsonDocumentCodec,
+        decode: (bytes) => {
+          locks.push(vault.lock())
+          return plainJsonDocumentCodec.decode(bytes)
+        }
+      }
+    })
+
+    expect(await vault.unlock(MASTER)).toBe('locked')
+
+    expect(locks).toHaveLength(1)
+    expect(vault.isUnlocked()).toBe(false)
+    expect(await vault.unlock(MASTER)).toBe('unlocked')
+    expect(vault.list().map((entry) => entry.username)).toEqual(['alice'])
+  })
+
+  it('overwrites the copy of the key a change worked on, however the change ends', async () => {
+    const where = await profile()
+    const safeStorage = fakeKeystore()
+    await seedMasterProtected({ profile: where, safeStorage, masterPassword: MASTER })
+    const { vault } = await openVault({ profile: where, safeStorage })
+    expect(await vault.unlock(MASTER)).toBe('unlocked')
+    const copying = vi.spyOn(Uint8Array, 'from')
+    try {
+      expect(await vault.setMasterPassword({ current: 'not-the-master', next: null })).toBe(
+        'wrong-password'
+      )
+      expect(await vault.setMasterPassword({ current: MASTER, next: null })).toBe('removed')
+      const copies = copying.mock.results.map((result) => result.value as Uint8Array)
+      expect(copies).toEqual([new Uint8Array(32), new Uint8Array(32)])
+    } finally {
+      copying.mockRestore()
+    }
+  })
+
+  // A named pipe nobody reads stands in for a network share that has stopped answering.
+  it.skipIf(process.platform === 'win32')(
+    'still unlocks while a copy hangs on the folder it is written to',
+    async () => {
+      const where = await profile()
+      const safeStorage = fakeKeystore()
+      const { vault } = await openVault({ profile: where, safeStorage })
+      expect(vault.create({ url: SITE, username: 'alice', password: SECRET })).toBe('created')
+      const kept = await keepDirectory()
+      const pipe = join(kept, 'passwords.json')
+      execFileSync('mkfifo', [pipe])
+
+      const copying = vault.copyTo(kept)
+      await vault.lock()
+      expect(await vault.unlock('')).toBe('not-protected')
+
+      expect(isSealedDocument(await readFile(pipe))).toBe(true)
+      expect(await copying).toBe(2)
+    }
+  )
+
+  it('reads the document a lock is still writing, not the one from before it', async () => {
+    const where = await profile()
+    const safeStorage = fakeKeystore()
+    const { vault } = await openVault({ profile: where, safeStorage, debounceMs: 60_000 })
+    expect(vault.create({ url: SITE, username: 'alice', password: SECRET })).toBe('created')
+
+    void vault.lock()
+    expect(await vault.unlock('')).toBe('not-protected')
+
+    expect(vault.secretOf('pw-1')).toBe(SECRET)
+  })
+
+  it('opens the document once for two unlocks, so neither loses what the other wrote', async () => {
+    const where = await profile()
+    const safeStorage = fakeKeystore()
+    await seedMasterProtected({ profile: where, safeStorage, masterPassword: MASTER })
+    const { vault } = await openVault({ profile: where, safeStorage, debounceMs: 60_000 })
+
+    const first = vault.unlock(MASTER)
+    const second = vault.unlock(MASTER)
+    expect(await first).toBe('unlocked')
+    expect(vault.create({ url: SITE, username: 'alice', password: SECRET })).toBe('created')
+    expect(await second).toBe('unlocked')
+
+    expect(vault.secretOf('pw-1')).toBe(SECRET)
+  })
+
+  it('finishes a copy before a reset deletes what it is copying', async () => {
+    const where = await profile()
+    const safeStorage = fakeKeystore()
+    const { vault } = await openVault({ profile: where, safeStorage, debounceMs: 60_000 })
+    expect(vault.create({ url: SITE, username: 'alice', password: SECRET })).toBe('created')
+    const kept = await keepDirectory()
+
+    const copying = vault.copyTo(kept)
+    expect(await vault.resetVault(RESET_VAULT_CONFIRMATION)).toBe(true)
+    expect(await copying).toBe(2)
+
+    const { vault: copy } = await openVault({
+      profile: {
+        dir: kept,
+        keyFilePath: join(kept, 'passwords.key'),
+        documentPath: join(kept, 'passwords.json')
+      },
+      safeStorage
+    })
+    expect(copy.secretOf('pw-1')).toBe(SECRET)
   })
 })
 

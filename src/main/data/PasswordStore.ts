@@ -343,6 +343,11 @@ export class PasswordStore {
     return this.#store.flush()
   }
 
+  /** Stops writing for good; settles once a write already on its way has landed. See `JsonStore`. */
+  abandon(): Promise<void> {
+    return this.#store.abandon()
+  }
+
   get recoveredFromInvalidFile(): boolean {
     return this.#store.diagnostics.recoveredFromInvalidFile
   }
