@@ -1137,10 +1137,20 @@ describe('a window closing (KTD3)', () => {
 
   it('is decided by that rule where the window closes', () => {
     // `WindowRegistry` needs Electron, so the wiring is read rather than run: the rule is asked in
-    // `onClosed`, with the windows still open, and its answer is what reaches `forgetTabs`.
+    // `onClosed`, with the windows still open, and its answer is what settles the window's books.
+    // What the rule then does is `last-window-books.test.ts`'s.
     const registry = readFileSync(join(process.cwd(), 'src/main/browser/WindowRegistry.ts'), 'utf8')
     expect(registry).toMatch(
-      /windowCloseForgetsArrangements\([\s\S]{0,200}?this\.#deps\.arrangements\.forgetTabs\(/
+      /#lastWindowBooks\.closed\([\s\S]{0,200}?tabGroups\.release\(\)\s+arrangements\.release\(\)\s+arrangements\.forgetTabs\(closedTabIds\)/
+    )
+    expect(registry).toMatch(/#lastWindowBooks\.opening\(options\.privateMode\)/)
+    // Which stores a close holds is read off the controller for the same reason.
+    const controller = readFileSync(
+      join(process.cwd(), 'src/main/browser/BrowserWindowController.ts'),
+      'utf8'
+    )
+    expect(controller).toMatch(
+      /held: \[options\.sessionSlot, options\.tabGroups, options\.arrangements\]/
     )
   })
 })

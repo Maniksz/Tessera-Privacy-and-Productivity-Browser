@@ -1,3 +1,4 @@
+import type { Holdable } from '../holdable.js'
 import { DEFAULT_FRACTIONS, TILE_COUNT, type LayoutId } from '../split/layout.js'
 import { clampZoomPercent } from '../zoom/model.js'
 
@@ -218,19 +219,9 @@ export interface CapturedWindow {
  * holds rather than a check every call site has to remember. See
  * `SessionStore.recorderFor`.
  */
-export interface SessionRecorder {
+export interface SessionRecorder extends Holdable {
   /** Replaces this window's slot. Called whenever its tabs or its layout change. */
   record(window: CapturedWindow): void
-  /**
-   * This window has begun to close: its slot stays as it is until `release` or `close`.
-   *
-   * A window closes tab by tab, because each page may object, and every tab that goes is recorded. By
-   * the time `close` came the slot would hold what the closing had left of the window — nothing, when
-   * every page agreed — and `forgetWindow` would keep that as the session to come back to.
-   */
-  hold(): void
-  /** The user stayed: the slot takes the window's latest state, and follows it again. */
-  release(): void
   /** This window closed. A slot still held keeps what it held; see `forgetWindow`. */
   close(): void
 }

@@ -23,6 +23,7 @@ import {
   TAB_GROUP_COLORS,
   type TabGroupColor
 } from '@shared/tabgroups/palette.js'
+import { holdable, type Holdable } from '@shared/holdable.js'
 import { JsonStore, type DocumentCodec } from './JsonStore.js'
 import type { KnownFields } from '@shared/known-fields.js'
 import type { StoreLoadReport, StoreMigrations } from './store-load.js'
@@ -147,7 +148,7 @@ void _modelMatchesDocument
  * and disagree on. `create` is the exception: the caller needs the new group's id in
  * order to open the rename field on it.
  */
-export interface TabGroupBook {
+export interface TabGroupBook extends Holdable {
   list(): TabGroup[]
   group(id: string): TabGroup | undefined
   groupOfTab(tabId: string): TabGroup | undefined
@@ -196,12 +197,12 @@ export interface TabGroupStoreOptions {
 }
 
 export class TabGroupStore implements TabGroupBook {
-  readonly #cell: GroupCell
+  readonly #cell: GroupCell & Holdable
   readonly #generateId: () => string
   readonly #now: () => number
 
   private constructor(cell: GroupCell, generateId: () => string, now: () => number) {
-    this.#cell = cell
+    this.#cell = holdable<TabGroup, GroupCell>(cell)
     this.#generateId = generateId
     this.#now = now
   }
@@ -244,13 +245,14 @@ export class TabGroupStore implements TabGroupBook {
    * the normal session's — a private window listing "Steuererklärung 2026" would leak
    * the normal session through the very interface that is supposed to keep nothing.
    *
-   * Normal windows share this store, which is deliberate: tab ids are unique across
+   * Normal windows share this store's document, each through a book of its own so that one
+   * can be held while its window closes (`holdable`). Sharing is deliberate: tab ids are unique across
    * windows, and a window only ever renders the groups whose members it owns, so one
    * document is coherent and a group survives a tab moving between windows.
    */
   bookFor(mode: BrowsingMode): TabGroupBook {
-    if (mode === 'private') return new TabGroupStore(memoryCell(), this.#generateId, this.#now)
-    return this
+    const cell = mode === 'private' ? memoryCell() : this.#cell
+    return new TabGroupStore(cell, this.#generateId, this.#now)
   }
 
   list(): TabGroup[] {
@@ -313,6 +315,14 @@ export class TabGroupStore implements TabGroupBook {
 
   flush(): Promise<void> {
     return this.#cell.flush()
+  }
+
+  hold(): void {
+    this.#cell.hold()
+  }
+
+  release(): void {
+    this.#cell.release()
   }
 
   /** The file given up for good, for panic; see `JsonStore.abandon`. */

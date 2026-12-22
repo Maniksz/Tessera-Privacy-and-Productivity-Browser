@@ -4,13 +4,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BaseWindow } from 'electron'
+import { ArrangementStore, type ArrangementBook } from '@main/data/ArrangementStore.js'
 import { SessionStore } from '@main/data/SessionStore.js'
+import { TabGroupStore, type TabGroupBook } from '@main/data/TabGroupStore.js'
 import {
-  discardingSessionRecorder,
   type CapturedWindow,
   type SessionDocument,
   type SessionRecorder
 } from '@shared/session/model.js'
+import type { Holdable } from '@shared/holdable.js'
 import type { LayoutId } from '@shared/split/layout.js'
 import { HOME_URL } from '@shared/url/omnibox.js'
 import {
@@ -200,6 +202,8 @@ function fakeTab(
   return tab
 }
 
+const isRecorder = (kept: Holdable): kept is SessionRecorder => 'close' in kept
+
 interface Group {
   id: string
   collapsed: boolean
@@ -229,17 +233,18 @@ class WindowHarness {
   /** Whatever the window does after a tab has finished closing; the session's broadcast, in one test. */
   onFinish: () => void = () => undefined
   readonly contract: CloseContract
-  readonly #sessionSlot: SessionRecorder
+  readonly #held: readonly Holdable[]
   #closeHandlers: Array<(...args: unknown[]) => void> = []
   #opened = 0
 
   constructor(
     tabs: FakeTab[] = [],
     shutdown: { begun: boolean } = { begun: false },
-    sessionSlot: SessionRecorder = discardingSessionRecorder
+    /** What the next start reads about this window; a slot among it is closed with the window. */
+    held: readonly Holdable[] = []
   ) {
     this.shutdown = shutdown
-    this.#sessionSlot = sessionSlot
+    this.#held = held
     this.contract = new CloseContract({
       on: (event, handler) => {
         this.calls.push(`on(${event})`)
@@ -267,7 +272,7 @@ class WindowHarness {
         // Electron asks again, and this time the contract must let it through.
         if (!this.requestWindowClose().defaultPrevented) this.#teardown()
       },
-      sessionSlot,
+      held,
       shutdown: this.shutdown,
       after: this.clock.after
     })
@@ -306,7 +311,7 @@ class WindowHarness {
     for (const tab of this.tabs.values()) tab.contents.close()
     this.tabs.clear()
     // Last, as in `BrowserWindowController`'s `closed`: by now every broadcast of the closing has run.
-    this.#sessionSlot.close()
+    for (const kept of this.#held) if (isRecorder(kept)) kept.close()
   }
 
   /** `BrowserWindowController.destroy()` and every quit: straight to `closed`, no `close` first. */
@@ -1008,7 +1013,7 @@ describe('the saved session while a window closes', () => {
     tabs: FakeTab[],
     tiled = false
   ): { window: WindowHarness; record: () => void } {
-    const window = new WindowHarness(tabs, { begun: false }, slot)
+    const window = new WindowHarness(tabs, { begun: false }, [slot])
     const layouts: LayoutId[] = ['1x1', '1x1', '1x2', '1+2', '2x2']
     const record = (): void => {
       const layout = tiled ? (layouts[window.order.length] ?? '2x2') : '1x1'
@@ -1181,6 +1186,83 @@ describe('the saved session while a window closes', () => {
   })
 })
 
+/**
+ * The other two files the next start reads about the window (KTD3): its tab groups and its tiled views.
+ *
+ * Both lose a tab when it closes, as `#finishClose` does below, so a window closing tab by tab emptied them the
+ * way it emptied its slot: the tabs came back, ungrouped and out of every view that had been put away.
+ */
+describe('the groups and tiled views of a closing window', () => {
+  async function openBooks(): Promise<{ groups: TabGroupStore; views: ArrangementStore }> {
+    const dir = await mkdtemp(join(tmpdir(), 'tessera-window-books-'))
+    const groups = await TabGroupStore.open({
+      filePath: join(dir, 'tab-groups.json'),
+      debounceMs: 0,
+      generateId: () => 'group-1'
+    })
+    const views = await ArrangementStore.open({
+      filePath: join(dir, 'arrangements.json'),
+      debounceMs: 0,
+      generateId: () => 'view-1'
+    })
+    return { groups, views }
+  }
+
+  /** Tabs a to d: a and b in a group, c and d in a tiled view that is put away. */
+  function furnish(
+    groups: TabGroupBook,
+    views: ArrangementBook,
+    objecting?: string
+  ): { window: WindowHarness; tabs: FakeTab[] } {
+    const ids = ['a', 'b', 'c', 'd']
+    const tabs = ids.map((id) =>
+      fakeTab(id, `https://${id}.example/`, { objects: id === objecting })
+    )
+    const window = new WindowHarness(tabs, { begun: false }, [groups, views])
+    groups.create({ tabIds: ['a', 'b'], name: 'Work' })
+    views.create({ layoutId: '1x2', seats: ['c', 'd'] }, { liveTabIds: ids, hiddenTabIds: [] })
+    window.onFinish = () => {
+      const closed = window.afterTabClosed.at(-1)!
+      groups.removeTab(closed)
+      views.removeTab(closed)
+    }
+    return { window, tabs }
+  }
+
+  const members = (book: TabGroupBook): string[][] => book.list().map((group) => group.tabIds)
+  const seats = (book: ArrangementBook): Array<ReadonlyArray<string | null>> =>
+    book.list().map((view) => view.seats)
+
+  it('are what the user closed, once the last window has gone tab by tab', async () => {
+    const { groups, views } = await openBooks()
+    const { window, tabs } = furnish(groups.bookFor('normal'), views.bookFor('normal'))
+
+    window.requestWindowClose()
+    for (const tab of tabs) tab.contents.answer()
+
+    expect(window.windowClosed).toBe(true)
+    expect(members(groups)).toEqual([['a', 'b']])
+    expect(seats(views)).toEqual([['c', 'd']])
+  })
+
+  it('lose the tabs that did go when the user stays', async () => {
+    const { groups, views } = await openBooks()
+    const groupBook = groups.bookFor('normal')
+    const { window, tabs } = furnish(groupBook, views.bookFor('normal'), 'b')
+
+    window.requestWindowClose()
+    tabs[0]!.contents.answer()
+    // The window sees its own changes at once; the file waits for the answer.
+    expect(members(groupBook)).toEqual([['b']])
+    expect(members(groups)).toEqual([['a', 'b']])
+    tabs[1]!.contents.answer()
+
+    expect(window.windowClosed).toBe(false)
+    expect(members(groups)).toEqual([['b']])
+    expect(seats(views)).toEqual([['c', 'd']])
+  })
+})
+
 // --- quitting ----------------------------------------------------------------------------------------------
 
 describe('quitting', () => {
@@ -1337,7 +1419,7 @@ describe('the guard on one page', () => {
         confirm: () => true,
         finish: (tabId) => finished.push(tabId),
         closeWindow: () => undefined,
-        sessionSlot: discardingSessionRecorder
+        held: []
       })
       contract.track('stuck')
 

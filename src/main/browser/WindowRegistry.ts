@@ -10,7 +10,6 @@ import type { ArrangementStore } from '../data/ArrangementStore.js'
 import type { SessionStore } from '../data/SessionStore.js'
 import type { WindowPlacementStore } from '../data/WindowPlacementStore.js'
 import { placeNewWindow, type OpeningPlacement } from '@shared/window-placement/model.js'
-import { windowCloseForgetsArrangements } from '@shared/arrangements/screen.js'
 import type { SplitSnapshotForPersistence } from './SplitController.js'
 import type { FilterSubscription } from '../privacy/FilterSubscription.js'
 import type { FilterStatus } from '@shared/filters/status.js'
@@ -28,6 +27,7 @@ import { forgetHttpsExemptions } from '../privacy/https-exemptions.js'
 import { proxyGateFor } from '../session/proxy.js'
 import type { MediaObservers } from '../media/MediaSessions.js'
 import { BrowserWindowController } from './BrowserWindowController.js'
+import { LastWindowBooks } from './last-window-books.js'
 import { WindowRecency, downloadWindowFor } from './window-recency.js'
 import { windowOfSender, windowOfTab } from './sender-window.js'
 import { noteBlockedNavigation } from './tab-failure-watch.js'
@@ -228,6 +228,7 @@ export class WindowRegistry {
   /** Most recently focused first; see `window-recency.ts` for why an order and not only "focused". */
   readonly #recency = new WindowRecency<OpenWindow>()
   readonly #preparedSessions = new WeakSet<Session>()
+  readonly #lastWindowBooks = new LastWindowBooks()
   #privateSessionCounter = 0
   /** See `onDownloadsPanelPresented`. */
   readonly #downloadsPanelListeners = new Set<(window: DownloadWindow) => void>()
@@ -349,6 +350,14 @@ export class WindowRegistry {
     // named *before* the session is prepared, because the download subscription is bound there.
     const mode: BrowsingMode = options.privateMode ? 'private' : 'normal'
     this.#prepareSession(session, mode)
+    this.#lastWindowBooks.opening(options.privateMode)
+
+    /*
+      Bound to the mode here, once per window: a private window's books keep its groups and its tiled views
+      in memory and write nothing. Held in names because the window's close settles them (`onClosed`).
+    */
+    const tabGroups = this.#deps.tabGroups.bookFor(mode)
+    const arrangements = this.#deps.arrangements.bookFor(mode)
 
     const controller = new BrowserWindowController({
       session,
@@ -362,12 +371,8 @@ export class WindowRegistry {
         thumbnails: this.#deps.thumbnails.capturerFor(mode),
         thumbnailSettleDelayMs: this.#deps.thumbnails.settleDelayMs
       },
-      // Bound the same way, and for the same reason: a private window's book keeps its groups in
-      // memory and writes nothing.
-      tabGroups: this.#deps.tabGroups.bookFor(mode),
-      // And again, for the same reason: a private window's book keeps its recordings in a variable
-      // and holds no file path to forget to check.
-      arrangements: this.#deps.arrangements.bookFor(mode),
+      tabGroups,
+      arrangements,
       // Bound the same way and for the same reason: a private window's recorder discards, and takes no slot.
       sessionSlot: this.#deps.sessionStore.recorderFor(mode),
       // Read by every window, written only by normal ones; see `WindowPlacementStore.recorderFor`.
@@ -381,16 +386,24 @@ export class WindowRegistry {
         this.#recency.forget(opened)
         closed.window.removeListener('focus', onFocus)
         /*
-          The window's tiled views go with it, by the rule its session slot follows (KTD3): only while
-          another ordinary window stays open. The last one closing is how a session ends on Windows
-          and Linux, and its views are what the next start brings back. Asked after the window has
-          left `#controllers`, so "another" means another; see `windowCloseForgetsArrangements`.
+          The window's groups and tiled views go with it, by the rule its session slot follows (KTD3):
+          only while another ordinary window stays open. The last one closing is how a session ends on
+          Windows and Linux, and they are what the next start brings back. Asked after the window has
+          left `#controllers`, so "another" means another; see `LastWindowBooks`.
+
+          Released first, which writes down the tabs that went one by one while the window was asking;
+          `closedTabIds` names only those that went with it.
         */
-        if (
-          windowCloseForgetsArrangements(closed, [...this.#controllers], this.#deps.shuttingDown())
-        ) {
-          this.#deps.arrangements.forgetTabs(closedTabIds)
-        }
+        this.#lastWindowBooks.closed(
+          closed,
+          [...this.#controllers],
+          this.#deps.shuttingDown(),
+          () => {
+            tabGroups.release()
+            arrangements.release()
+            arrangements.forgetTabs(closedTabIds)
+          }
+        )
         // A private session's data exists only for the life of its window
         // (spec 4): nothing may outlive it on disk or in memory.
         if (closed.privateMode) {
