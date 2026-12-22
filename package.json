@@ -59,7 +59,7 @@
     "electron-vite": "^5.0.0",
     "eslint": "^10.8.0",
     "eslint-plugin-react-hooks": "^7.1.1",
-    "happy-dom": "^20.11.1",
+    "happy-dom": "^21.0.4",
     "prettier": "^3.9.6",
     "quickpickle": "^1.11.2",
     "typescript": "^5.9.3",
