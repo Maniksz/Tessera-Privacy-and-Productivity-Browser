@@ -1,5 +1,6 @@
 import { app, autoUpdater, dialog, type BaseWindow, type MessageBoxSyncOptions } from 'electron'
 import { resolveLocale, type Locale } from '@shared/i18n/catalog.js'
+import type { SessionRecorder } from '@shared/session/model.js'
 import type { SettingsSnapshot } from '@shared/settings/definitions.js'
 import { menuLabel } from '../menu/menu-text.js'
 import { isInternalPageUrl } from '../ipc/sender-policy.js'
@@ -34,6 +35,13 @@ import { liveContentsOf } from './view-contents.js'
  * Only a `preventDefault()` made *inside* the `will-prevent-unload` listener lets the page go. Answering later
  * would mean cancelling first and re-issuing the unload, and for a navigation out of the page there is nothing
  * to re-issue it with — the target is Chromium's, not ours. Hence `dialog.showMessageBoxSync` in the listener.
+ *
+ * ## Why a closing window holds its session slot
+ *
+ * Its tabs go one at a time, and each one gone is recorded like any other closed tab. The slot is therefore held
+ * from the first question on, so that the last window's session is the window the user closed and not what the
+ * closing had left of it. Only "Stay" releases it. A window that goes through with it never does: `closed` drops
+ * or keeps the slot as it was held (`forgetWindow`).
  *
  * ## What never asks
  *
@@ -292,6 +300,8 @@ export interface CloseContractHost {
   finish(tabId: string, closed: ClosedTab): void
   /** Close the window for real; every tab that could object has gone. */
   closeWindow(): void
+  /** This window's slot in the saved session, held while the window asks its tabs. */
+  sessionSlot: Pick<SessionRecorder, 'hold' | 'release'>
   /** Whether a quit has begun, after which nothing asks. The process's own `ShutdownSilence` by default. */
   shutdown?: { readonly begun: boolean }
   after?: After
@@ -399,6 +409,7 @@ export class CloseContract {
     preventDefaultOf(event)
     if (this.#closingWindow) return
     this.#closingWindow = true
+    this.#host.sessionSlot.hold()
     this.#asked.clear()
     this.#closeNextTab()
   }
@@ -420,8 +431,12 @@ export class CloseContract {
     }
     this.#asked.add(next)
     this.#close(next, (gone) => {
-      if (gone) this.#closeNextTab()
-      else this.#closingWindow = false
+      if (gone) {
+        this.#closeNextTab()
+        return
+      }
+      this.#closingWindow = false
+      this.#host.sessionSlot.release()
     })
   }
 }

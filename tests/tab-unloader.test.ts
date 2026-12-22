@@ -1,7 +1,7 @@
 import type { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import { defaultSettings, type SettingsSnapshot } from '@shared/settings/definitions.js'
-import { captureWindow } from '@shared/session/model.js'
+import { captureWindow, discardingSessionRecorder } from '@shared/session/model.js'
 import { discardingFaviconCache } from '@shared/favicons/model.js'
 import { discardingThumbnailCapturer } from '@shared/thumbnails/model.js'
 import { UNSAVED_INPUT_CHANNEL } from '@shared/session/unload-policy.js'
@@ -818,6 +818,7 @@ function closeHost(tabs: Tab[]): CloseContractHost & { finished: string[] } {
       finished.push(tabId)
     },
     closeWindow: () => undefined,
+    sessionSlot: discardingSessionRecorder,
     shutdown: { begun: false },
     after: () => () => undefined
   }
