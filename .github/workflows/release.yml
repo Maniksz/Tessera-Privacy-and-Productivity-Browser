@@ -67,7 +67,7 @@ jobs:
       # Shallow, because nothing here reads history — `gh` needs the repository context and no more.
       # Actions are pinned to commits rather than tags, as in `gates.yml`: a tag can be moved, and this
       # job holds a token that can write.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Create the release if it is not there yet
         env:
@@ -119,16 +119,16 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           # Pinned to what this repository is developed with. A different pnpm resolves the lockfile
           # differently, and a release built from other dependencies than the tests ran against is a
           # release nobody has tested.
           version: 10.32.1
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
