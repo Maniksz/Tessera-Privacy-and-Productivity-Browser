@@ -459,7 +459,7 @@ Pfade kommen ausschließlich aus `app.getPath()`.
 
 ## Bekannte Abkürzungen
 
-Vollständig in der README unter „Was noch nicht da ist". Die drei, die
+Kurzfassung in der README unter „Was noch nicht da ist", der ganze Stand in STATUS.md. Die drei, die
 architektonisch relevant sind:
 
 1. **Einstellungen sind unverschlüsselt.** `SettingsCodec` ist die Nahtstelle, die

@@ -9,6 +9,7 @@ import {
   type FilterListEngine,
   type HttpsOnlyWiring,
   type KillSwitchGate,
+  type PipelineHooks,
   type RequestContext
 } from '@main/privacy/RequestPipeline.js'
 import type { KillSwitchVerdict } from '@shared/network/proxy-rules.js'
@@ -38,6 +39,8 @@ function context(overrides: Partial<RequestContext> = {}): RequestContext {
     url: 'https://example.com/',
     resourceType: 'mainFrame',
     documentUrl: 'https://example.com/',
+    // The page asks for itself unless a test puts it in a frame.
+    topUrl: overrides.documentUrl === undefined ? 'https://example.com/' : overrides.documentUrl,
     method: 'GET',
     settings: defaultSettings(),
     webContentsId: null,
@@ -169,7 +172,7 @@ describe('blocker stage', () => {
      *
      * The interesting part is *which* URL decides. A third-party advert host is not in the user's list
      * and never will be — they exempted the site they were reading, not the advert network it pulls
-     * from. So the decision has to be keyed on `documentUrl`, and a stage that read `url` instead would
+     * from. So the decision has to be keyed on `topUrl`, and a stage that read `url` instead would
      * exempt nothing that matters while looking entirely correct in a test written with a first-party
      * request.
      */
@@ -266,6 +269,83 @@ describe('blocker stage', () => {
       )
       expect(outcome).toEqual({ action: 'block', reason: 'telemetry' })
     })
+  })
+})
+
+/**
+ * The document an exemption is looked up under, as the installed listener reads it from Electron's
+ * `details`. The stage tests above hand the answer in; these prove the listener finds it.
+ */
+describe('the site exemption on an installed session', () => {
+  type Listener = (details: unknown, callback: (r: unknown) => void) => void
+
+  const advert = 'https://cdn.adnetwork.test/ads/banner.js'
+
+  function install(hooks: Partial<PipelineHooks> = {}, engine = blockEverything): Listener {
+    const registered: Listener[] = []
+    const session = {
+      webRequest: {
+        onBeforeRequest(listener: Listener | null) {
+          if (listener !== null) registered.push(listener)
+        }
+      }
+    }
+    installRequestPipeline({
+      session: session as never,
+      getSettings: () => withSettings({ 'privacy.blockerOffForSites': ['example.com'] }),
+      filterEngine: engine,
+      hooks
+    })
+    return registered[0]!
+  }
+
+  const blockEverything: FilterListEngine = { matches: () => true, cosmeticStylesFor: () => null }
+
+  function answer(listener: Listener, details: Record<string, unknown>): unknown {
+    const callback = vi.fn()
+    listener({ url: advert, method: 'GET', resourceType: 'script', ...details }, callback)
+    expect(callback).toHaveBeenCalledTimes(1)
+    return callback.mock.calls[0]![0]
+  }
+
+  it('covers a request made by a foreign iframe on the exempt page', () => {
+    const frame = {
+      url: 'https://embed.adnetwork.test/slot',
+      top: { url: 'https://example.com/article' }
+    }
+    expect(answer(install(), { frame })).toEqual({})
+  })
+
+  it('does not follow the exempt site into an iframe on somebody else’s page', () => {
+    const frame = { url: 'https://example.com/widget', top: { url: 'https://other.test/' } }
+    expect(answer(install(), { frame })).toEqual({ cancel: true })
+  })
+
+  it('still hands the filter lists the frame, which is what `$domain=` is about', () => {
+    const matches = vi.fn(() => false)
+    const onRequest = vi.fn()
+    const listener = install({ onRequest }, { matches, cosmeticStylesFor: () => null })
+    const frame = { url: 'https://embed.test/slot', top: { url: 'https://other.test/' } }
+    answer(listener, { frame })
+    expect(matches).toHaveBeenCalledWith(
+      expect.objectContaining({ documentUrl: 'https://embed.test/slot' })
+    )
+    expect(onRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ documentUrl: 'https://embed.test/slot' })
+    )
+  })
+
+  it('answers a request whose frame is already gone, and filters it', () => {
+    // A disposed `WebFrameMain` throws on every property. Uncaught here, the request never gets an answer.
+    const frame = {
+      get url(): string {
+        throw new Error('Render frame was disposed before WebFrameMain could be accessed')
+      },
+      get top(): never {
+        throw new Error('Render frame was disposed before WebFrameMain could be accessed')
+      }
+    }
+    expect(answer(install(), { frame })).toEqual({ cancel: true })
   })
 })
 

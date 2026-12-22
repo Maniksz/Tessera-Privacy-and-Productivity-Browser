@@ -1,5 +1,6 @@
 import { app, autoUpdater, dialog, type BaseWindow, type MessageBoxSyncOptions } from 'electron'
 import { resolveLocale, type Locale } from '@shared/i18n/catalog.js'
+import type { Holdable } from '@shared/holdable.js'
 import type { SettingsSnapshot } from '@shared/settings/definitions.js'
 import { menuLabel } from '../menu/menu-text.js'
 import { isInternalPageUrl } from '../ipc/sender-policy.js'
@@ -34,6 +35,14 @@ import { liveContentsOf } from './view-contents.js'
  * Only a `preventDefault()` made *inside* the `will-prevent-unload` listener lets the page go. Answering later
  * would mean cancelling first and re-issuing the unload, and for a navigation out of the page there is nothing
  * to re-issue it with — the target is Chromium's, not ours. Hence `dialog.showMessageBoxSync` in the listener.
+ *
+ * ## Why a closing window holds what is stored about it
+ *
+ * Its tabs go one at a time, and each one gone is recorded like any other closed tab: in the session slot, in the
+ * tab groups, in the tiled views. All three are therefore held from the first question on, so that what the next
+ * start brings back is the window the user closed and not what the closing had left of it. Only "Stay" releases
+ * them here. Once the window has gone, what becomes of them turns on whether it was the last: `forgetWindow` for
+ * the slot, `LastWindowBooks` for the other two.
  *
  * ## What never asks
  *
@@ -292,6 +301,8 @@ export interface CloseContractHost {
   finish(tabId: string, closed: ClosedTab): void
   /** Close the window for real; every tab that could object has gone. */
   closeWindow(): void
+  /** Everything the next start reads about this window, held while the window asks its tabs. */
+  held: readonly Holdable[]
   /** Whether a quit has begun, after which nothing asks. The process's own `ShutdownSilence` by default. */
   shutdown?: { readonly begun: boolean }
   after?: After
@@ -399,6 +410,7 @@ export class CloseContract {
     preventDefaultOf(event)
     if (this.#closingWindow) return
     this.#closingWindow = true
+    for (const kept of this.#host.held) kept.hold()
     this.#asked.clear()
     this.#closeNextTab()
   }
@@ -420,8 +432,12 @@ export class CloseContract {
     }
     this.#asked.add(next)
     this.#close(next, (gone) => {
-      if (gone) this.#closeNextTab()
-      else this.#closingWindow = false
+      if (gone) {
+        this.#closeNextTab()
+        return
+      }
+      this.#closingWindow = false
+      for (const kept of this.#host.held) kept.release()
     })
   }
 }

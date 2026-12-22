@@ -231,9 +231,24 @@ export class SessionStore {
     if (mode === 'private') return discardingSessionRecorder
 
     const slotId = this.#generateId()
+    const write = (window: CapturedWindow): void => {
+      this.#write((document) => recordWindow(document, captureWindow(slotId, window)))
+    }
+    let held = false
+    // What the window reported while held: written if it stays, dropped with it if it closes.
+    let missed: CapturedWindow | null = null
     return {
       record: (window: CapturedWindow) => {
-        this.#write((document) => recordWindow(document, captureWindow(slotId, window)))
+        if (held) missed = window
+        else write(window)
+      },
+      hold: () => {
+        held = true
+      },
+      release: () => {
+        held = false
+        if (missed !== null) write(missed)
+        missed = null
       },
       close: () => {
         this.#write((document) => forgetWindow(document, slotId))

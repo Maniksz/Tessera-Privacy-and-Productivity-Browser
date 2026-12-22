@@ -127,6 +127,20 @@ whole.ts
 })
 
 describe('what is refused, and why', () => {
+  it('refuses a stream whose header changes on the way', () => {
+    const outcome = hlsPlan(`#EXTM3U
+#EXT-X-MAP:URI="film.mp4"
+#EXTINF:4.0,
+one.m4s
+#EXT-X-DISCONTINUITY
+#EXT-X-MAP:URI="advert.mp4"
+#EXTINF:4.0,
+two.m4s
+#EXT-X-ENDLIST
+`)
+    expect(outcome).toMatchObject({ ok: false, refusal: 'format-changes' })
+  })
+
   it('refuses an encrypted playlist without attempting anything', () => {
     const outcome = hlsPlan(`#EXTM3U
 #EXT-X-KEY:METHOD=AES-128,URI="https://priv.example.com/key.php?r=52"

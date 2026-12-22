@@ -1,3 +1,4 @@
+import type { Holdable } from '../holdable.js'
 import { DEFAULT_FRACTIONS, TILE_COUNT, type LayoutId } from '../split/layout.js'
 import { clampZoomPercent } from '../zoom/model.js'
 
@@ -218,10 +219,10 @@ export interface CapturedWindow {
  * holds rather than a check every call site has to remember. See
  * `SessionStore.recorderFor`.
  */
-export interface SessionRecorder {
+export interface SessionRecorder extends Holdable {
   /** Replaces this window's slot. Called whenever its tabs or its layout change. */
   record(window: CapturedWindow): void
-  /** This window closed. */
+  /** This window closed. A slot still held keeps what it held; see `forgetWindow`. */
   close(): void
 }
 
@@ -237,6 +238,8 @@ export interface SessionRecorder {
  */
 export const discardingSessionRecorder: SessionRecorder = {
   record: (_window: CapturedWindow) => {},
+  hold: () => {},
+  release: () => {},
   close: () => {}
 }
 

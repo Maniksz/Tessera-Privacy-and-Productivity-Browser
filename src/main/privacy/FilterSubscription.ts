@@ -13,7 +13,8 @@ import type { FilterStatus } from '@shared/filters/status.js'
  * that says which lists to use. This does, and it is the piece with the interesting failure modes:
  *
  *   - **Startup waits for neither the network nor the disk.** The first window opens while the cached
- *     lists are still being compiled, and the rules are replaced again once a refresh finishes.
+ *     lists are still being compiled, and the rules are replaced again only if a refresh brought
+ *     something new.
  *     Awaiting a download before the first window would make a slow connection look like a slow
  *     browser and an offline start look like a broken one; awaiting the compile spent the better part
  *     of a second on a blank screen at every launch. What must not slip through in the meantime is the
@@ -55,8 +56,17 @@ export class FilterSubscription {
   readonly #engine: FilterEngine
   readonly #getSettings: () => SettingsSnapshot
   readonly #userRules: () => string
-  #loadedCount = 0
+  /** The lists whose text is in the engine; fewer than were configured if some could not be read. */
+  #loadedUrls: readonly string[] = []
   #lastRefresh: readonly RefreshOutcome[] | null = null
+
+  /**
+   * The selection the engine's rules were compiled from; `null` until the first compile.
+   *
+   * Not `[]` to begin with: that is a real selection — the blocker switched off — and it has to be
+   * compiled once like any other, because that first compile is also what gives the hold back.
+   */
+  #compiledFor: readonly string[] | null = null
 
   /**
    * The refresh currently running, so a second one waits rather than joining in.
@@ -70,6 +80,10 @@ export class FilterSubscription {
    *
    * Chained rather than coalesced, because the second caller's list configuration may differ from the
    * first's — dropping their refresh would silently ignore the change they just made.
+   *
+   * The compile `start()` does is a link in the same chain. Beside it, a refresh asked for while the
+   * cache is still being read could finish first, and the older text would then be compiled over the
+   * newer with nothing afterwards to put it right.
    */
   #inFlight: Promise<unknown> = Promise.resolve()
 
@@ -116,12 +130,12 @@ export class FilterSubscription {
    * the first window must not be behind either of them.
    */
   async start(): Promise<void> {
-    await this.#compileFromCache()
+    await this.#enqueue(() => this.#compileFromCache())
     void this.refresh()
   }
 
   /**
-   * Fetches what is missing or stale and recompiles.
+   * Fetches what is missing or stale, and recompiles if that changed anything.
    *
    * Returns the per-list outcomes so a settings page can say "one of four could not be downloaded"
    * instead of leaving the user to guess why a site still shows adverts.
@@ -130,7 +144,12 @@ export class FilterSubscription {
     // The configured lists are read *inside* the chained work rather than here, so a refresh queued
     // behind another one uses the settings as they are when it runs rather than as they were when it
     // was asked for.
-    const next = this.#inFlight.then(() => this.#refreshNow())
+    return this.#enqueue(() => this.#refreshNow())
+  }
+
+  /** Runs `work` once everything queued before it has settled. See `#inFlight`. */
+  #enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.#inFlight.then(work)
     // `catch` on the chain, not on what is returned: a failed refresh must not stop the next one, and
     // the caller still gets the rejection.
     this.#inFlight = next.catch(() => undefined)
@@ -141,8 +160,30 @@ export class FilterSubscription {
     const urls = this.#configuredLists()
     const outcomes = await this.#store.refresh(urls)
     this.#lastRefresh = outcomes
-    await this.#compileFromCache()
+    // Compiling is a hundred and more milliseconds on the main process's own thread, and the refresh
+    // after `start()` lands while the first pages load — so not for text the engine already holds.
+    //
+    // `fresh` alone does not say the engine holds it: `load` leaves out a list it could not read, and
+    // one unlucky read at startup would otherwise go unrepaired until that list expired, days later.
+    const newText = outcomes.some(
+      ({ url, status }) =>
+        status === 'fetched' || (status === 'fresh' && !this.#loadedUrls.includes(url))
+    )
+    if (newText || this.#selectionChanged()) await this.#compileFromCache()
     return outcomes
+  }
+
+  /**
+   * Whether the lists to use differ from the ones the engine was compiled from.
+   *
+   * What a download cannot say: a list the user removed, or a blocker they switched off, changes the
+   * rules without anything having been fetched.
+   */
+  #selectionChanged(): boolean {
+    const compiled = this.#compiledFor
+    if (compiled === null) return true
+    const urls = this.#configuredLists()
+    return urls.length !== compiled.length || urls.some((url, index) => url !== compiled[index])
   }
 
   /**
@@ -182,7 +223,7 @@ export class FilterSubscription {
   status(): FilterStatus {
     return {
       configured: this.#configuredLists().length,
-      loaded: this.#loadedCount,
+      loaded: this.#loadedUrls.length,
       networkRules: this.#engine.networkRuleCount,
       cosmeticRules: this.#engine.cosmeticRuleCount,
       scriptletRules: this.#engine.scriptletRuleCount,
@@ -212,8 +253,10 @@ export class FilterSubscription {
     try {
       const urls = this.#configuredLists()
       const cached = await this.#store.load(urls)
-      this.#loadedCount = cached.length
       this.#engine.replaceLists(cached.map((list) => list.text))
+      this.#loadedUrls = cached.map((list) => list.url)
+      // After the compile, so a first attempt that threw is not mistaken for one that succeeded.
+      this.#compiledFor = [...urls]
       // The user's rules are compiled separately and are not touched by a list reload, but the engine
       // was rebuilt from scratch here, so they have to be put back.
       this.#engine.replaceUserRules(this.#userRules())

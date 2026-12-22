@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   ALWAYS_ALLOWED,
   ALWAYS_DENIED,
@@ -11,11 +11,13 @@ import {
 import {
   UNIFORM_IDENTITY,
   applyReferrerPolicy,
+  filterRequestCookies,
   filterResponseHeaders,
   findHeader,
-  isSameSite,
   normalizeRequestHeaders
 } from '@main/session/headers.js'
+import { applySessionHardening } from '@main/session/hardening.js'
+import { documentUrlOf, topPageOf } from '@main/session/request-page.js'
 import {
   classifySender,
   decideAccess,
@@ -31,6 +33,9 @@ import {
   INVOKE_CHANNELS
 } from '@shared/ipc/channels.js'
 import { defaultSettings, type SettingsSnapshot } from '@shared/settings/definitions.js'
+
+// `hardening.ts` registers on `app` as well as on the session it is given; nothing here asserts on that.
+vi.mock('electron', () => ({ app: { on: vi.fn(), configureHostResolver: vi.fn() } }))
 
 /**
  * Permission decisions, header transforms and the IPC sender policy.
@@ -378,7 +383,11 @@ describe('filterResponseHeaders', () => {
   it('strips Set-Cookie from a cross-site response', () => {
     const headers = filterResponseHeaders(
       { 'Set-Cookie': 'id=1', 'Content-Type': 'text/html' },
-      { documentUrl: 'https://example.com/', requestUrl: 'https://tracker.example/pixel' },
+      {
+        topUrl: 'https://example.com/',
+        requestUrl: 'https://tracker.example/pixel',
+        resourceType: 'image'
+      },
       settings
     )
     expect(findHeader(headers, 'set-cookie')).toBeUndefined()
@@ -388,7 +397,11 @@ describe('filterResponseHeaders', () => {
   it('keeps first-party cookies across subdomains', () => {
     const headers = filterResponseHeaders(
       { 'Set-Cookie': 'id=1' },
-      { documentUrl: 'https://www.example.com/', requestUrl: 'https://api.example.com/x' },
+      {
+        topUrl: 'https://www.example.com/',
+        requestUrl: 'https://api.example.com/x',
+        resourceType: 'image'
+      },
       settings
     )
     expect(findHeader(headers, 'set-cookie')).toBe('id=1')
@@ -397,7 +410,11 @@ describe('filterResponseHeaders', () => {
   it('keeps cookies when third-party blocking is off', () => {
     const headers = filterResponseHeaders(
       { 'Set-Cookie': 'id=1' },
-      { documentUrl: 'https://example.com/', requestUrl: 'https://tracker.example/x' },
+      {
+        topUrl: 'https://example.com/',
+        requestUrl: 'https://tracker.example/x',
+        resourceType: 'image'
+      },
       withSettings({ 'privacy.blockThirdPartyCookies': false })
     )
     expect(findHeader(headers, 'set-cookie')).toBe('id=1')
@@ -406,7 +423,7 @@ describe('filterResponseHeaders', () => {
   it('leaves a response with no known document alone', () => {
     const headers = filterResponseHeaders(
       { 'Set-Cookie': 'id=1' },
-      { documentUrl: null, requestUrl: 'https://tracker.example/x' },
+      { topUrl: null, requestUrl: 'https://tracker.example/x', resourceType: 'image' },
       settings
     )
     expect(findHeader(headers, 'set-cookie')).toBe('id=1')
@@ -415,29 +432,214 @@ describe('filterResponseHeaders', () => {
   it('matches Set-Cookie whatever its casing', () => {
     const headers = filterResponseHeaders(
       { 'set-cookie': 'id=1' },
-      { documentUrl: 'https://example.com/', requestUrl: 'https://tracker.example/x' },
+      {
+        topUrl: 'https://example.com/',
+        requestUrl: 'https://tracker.example/x',
+        resourceType: 'image'
+      },
       settings
     )
     expect(findHeader(headers, 'set-cookie')).toBeUndefined()
   })
 })
 
-describe('isSameSite', () => {
-  it('matches across subdomains', () => {
-    expect(isSameSite('https://a.example.com/', 'https://b.example.com/')).toBe(true)
+describe('filterRequestCookies', () => {
+  const tracker = {
+    topUrl: 'https://example.com/',
+    requestUrl: 'https://tracker.example/pixel',
+    resourceType: 'image'
+  }
+
+  it('strips Cookie whatever its casing and leaves the other headers alone', () => {
+    const headers = filterRequestCookies({ cookie: 'id=1', DNT: '1' }, tracker, defaultSettings())
+    expect(headers).toEqual({ DNT: '1' })
   })
 
-  it('separates different registrable domains', () => {
-    expect(isSameSite('https://example.com/', 'https://example.org/')).toBe(false)
-  })
-
-  it('separates two different .co.uk registrations', () => {
-    expect(isSameSite('https://bbc.co.uk/', 'https://evil.co.uk/')).toBe(false)
-  })
-
-  it('treats unparseable provenance as cross-site', () => {
+  it('treats a page with an unreadable address as somebody else’s', () => {
     // The stricter reading is the one that cannot leak.
-    expect(isSameSite('not a url', 'https://example.com/')).toBe(false)
+    const headers = filterRequestCookies(
+      { Cookie: 'id=1' },
+      { ...tracker, topUrl: 'not a url' },
+      defaultSettings()
+    )
+    expect(findHeader(headers, 'Cookie')).toBeUndefined()
+  })
+})
+
+describe('topPageOf and documentUrlOf', () => {
+  const top = { url: 'https://news.example/', origin: 'https://news.example' }
+  const embed = { url: 'https://embed.example/', origin: 'https://embed.example' }
+
+  it('tells the page from the frame that asked', () => {
+    const details = { frame: { ...embed, top } }
+    expect(topPageOf(details)).toBe('https://news.example/')
+    expect(documentUrlOf(details)).toBe('https://embed.example/')
+  })
+
+  it('knows no page for a frame without a top, rather than passing off the frame as one', () => {
+    expect(topPageOf({ frame: { ...embed, top: null } })).toBeNull()
+  })
+
+  it('knows neither without a frame', () => {
+    for (const details of [{}, { frame: null }]) {
+      expect(topPageOf(details)).toBeNull()
+      expect(documentUrlOf(details)).toBeNull()
+    }
+  })
+
+  it('names an empty popup by its opener', () => {
+    for (const url of ['', 'about:blank']) {
+      const popup = { url, origin: 'https://news.example' }
+      expect(topPageOf({ frame: { ...popup, top: popup } })).toBe('https://news.example')
+    }
+  })
+})
+
+/**
+ * Third-party cookies on an installed session: which page a request is judged against (spec 4).
+ *
+ * Through `applySessionHardening` and Electron's `details`, because that is where this went wrong. The
+ * transforms compared correctly all along; they were handed the frame that asked instead of the page.
+ */
+describe('third-party cookies on an installed session', () => {
+  type Listener = (details: unknown, callback: (r: unknown) => void) => void
+
+  const news = { url: 'https://news.example/article' }
+  const trackerFrame = { url: 'https://tracker.example/frame', top: news }
+
+  function install(patch: Partial<SettingsSnapshot> = {}) {
+    const registered = new Map<string, Listener>()
+    const register = (event: string) => (listener: Listener) => registered.set(event, listener)
+    const onResponse = vi.fn()
+    const session = {
+      setPermissionRequestHandler: vi.fn(),
+      setPermissionCheckHandler: vi.fn(),
+      setDevicePermissionHandler: vi.fn(),
+      setDisplayMediaRequestHandler: vi.fn(),
+      setBluetoothPairingHandler: vi.fn(),
+      getUserAgent: () => 'Mozilla/5.0 Chrome/150.0.0.0',
+      setUserAgent: vi.fn(),
+      webRequest: {
+        onBeforeSendHeaders: register('send'),
+        onHeadersReceived: register('receive')
+      }
+    }
+    applySessionHardening({
+      session: session as never,
+      getSettings: () => withSettings(patch),
+      onResponse
+    })
+
+    const ask = (event: string, details: Record<string, unknown>): Record<string, unknown> => {
+      const callback = vi.fn()
+      registered.get(event)!({ resourceType: 'image', ...details }, callback)
+      expect(callback).toHaveBeenCalledTimes(1)
+      return callback.mock.calls[0]![0] as Record<string, unknown>
+    }
+    return {
+      onResponse,
+      /** The cookie the server would be sent. */
+      sent: (details: Record<string, unknown>): unknown => {
+        const answer = ask('send', { requestHeaders: { Cookie: 'id=1' }, ...details })
+        return (answer['requestHeaders'] as Record<string, unknown>)['Cookie']
+      },
+      /** The cookie the browser would store. */
+      stored: (details: Record<string, unknown>): unknown => {
+        const responseHeaders = { 'Set-Cookie': ['id=1', 'b=2'] }
+        const answer = ask('receive', { statusCode: 200, responseHeaders, ...details })
+        return (answer['responseHeaders'] as Record<string, unknown>)['Set-Cookie']
+      }
+    }
+  }
+
+  it('neither stores nor sends the cookie of a tracker’s own iframe', () => {
+    const { sent, stored } = install()
+    const details = { url: 'https://tracker.example/pixel', frame: trackerFrame }
+    expect(stored(details)).toBeUndefined()
+    expect(sent(details)).toBeUndefined()
+  })
+
+  it('neither stores nor sends the cookie of a tracker the page itself loads', () => {
+    const { sent, stored } = install()
+    const details = { url: 'https://tracker.example/pixel', frame: { ...news, top: news } }
+    expect(stored(details)).toBeUndefined()
+    expect(sent(details)).toBeUndefined()
+  })
+
+  it('treats loading the iframe document itself as the third party it is', () => {
+    const { sent, stored } = install()
+    const details = {
+      url: 'https://tracker.example/frame',
+      resourceType: 'subFrame',
+      frame: { url: 'about:blank', top: news }
+    }
+    expect(stored(details)).toBeUndefined()
+    expect(sent(details)).toBeUndefined()
+  })
+
+  it('keeps the cookies of the page’s own subdomains, from inside a foreign iframe too', () => {
+    const { sent, stored } = install()
+    for (const frame of [{ ...news, top: news }, trackerFrame]) {
+      const details = { url: 'https://api.news.example/data', frame }
+      expect(stored(details)).toEqual(['id=1', 'b=2'])
+      expect(sent(details)).toBe('id=1')
+    }
+  })
+
+  it('keeps the session cookie of a sign-in that navigates across sites', () => {
+    // The frame still names the page being left; where the user is going is first-party to itself.
+    const { sent, stored } = install()
+    const shop = { url: 'https://shop.example/login' }
+    const details = {
+      url: 'https://accounts.example.org/callback?code=1',
+      resourceType: 'mainFrame',
+      frame: { ...shop, top: shop }
+    }
+    expect(stored(details)).toEqual(['id=1', 'b=2'])
+    expect(sent(details)).toBe('id=1')
+  })
+
+  it('judges a popup without an address by the page that opened it', () => {
+    const { sent, stored } = install()
+    const popup = { url: '', origin: 'https://news.example' }
+    const frame = { ...popup, top: popup }
+    expect(stored({ url: 'https://news.example/a.png', frame })).toEqual(['id=1', 'b=2'])
+    expect(sent({ url: 'https://news.example/a.png', frame })).toBe('id=1')
+    expect(stored({ url: 'https://tracker.example/pixel', frame })).toBeUndefined()
+    expect(sent({ url: 'https://tracker.example/pixel', frame })).toBeUndefined()
+  })
+
+  it('answers a request whose frame is gone, and leaves it as it was', () => {
+    // A disposed `WebFrameMain` throws on every property. Uncaught, the request would never be answered.
+    const disposed = {
+      get url(): string {
+        throw new Error('Render frame was disposed before WebFrameMain could be accessed')
+      },
+      get top(): never {
+        throw new Error('Render frame was disposed before WebFrameMain could be accessed')
+      }
+    }
+    const { sent, stored } = install()
+    for (const frame of [disposed, null, undefined]) {
+      const details = { url: 'https://tracker.example/pixel', frame }
+      expect(stored(details)).toEqual(['id=1', 'b=2'])
+      expect(sent(details)).toBe('id=1')
+    }
+  })
+
+  it('leaves both alone with the setting off', () => {
+    const { sent, stored } = install({ 'privacy.blockThirdPartyCookies': false })
+    const details = { url: 'https://tracker.example/pixel', frame: trackerFrame }
+    expect(stored(details)).toEqual(['id=1', 'b=2'])
+    expect(sent(details)).toBe('id=1')
+  })
+
+  it('still tells the media observer which frame asked', () => {
+    const { stored, onResponse } = install()
+    stored({ url: 'https://tracker.example/pixel', frame: trackerFrame })
+    expect(onResponse).toHaveBeenCalledWith(
+      expect.objectContaining({ documentUrl: 'https://tracker.example/frame' })
+    )
   })
 })
 

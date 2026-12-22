@@ -75,6 +75,7 @@ function observedResponse(overrides: Partial<ObservedResponse> = {}): ObservedRe
     documentUrl: 'https://example.com/watch',
     webContentsId: 11,
     statusCode: 200,
+    referrer: '',
     headers: { 'content-type': 'video/mp4', 'content-length': '2048' },
     ...overrides
   }

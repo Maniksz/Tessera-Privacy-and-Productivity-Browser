@@ -21,6 +21,7 @@ import {
 } from '@shared/arrangements/model.js'
 import { arrangementDocumentSchema } from '@shared/arrangements/schema.js'
 import { LAYOUT_IDS, type LayoutId } from '@shared/split/layout.js'
+import { holdable, type Holdable } from '@shared/holdable.js'
 import { JsonStore, type DocumentCodec } from './JsonStore.js'
 import type { StoreLoadReport, StoreMigrations } from './store-load.js'
 // The same named pair, imported rather than redeclared, so `'private'` means one thing across
@@ -82,7 +83,7 @@ import type { BrowsingMode } from './HistoryStore.js'
  * Nothing here makes room. There is no cap and no eviction (KTD3), so a window that tiles forty
  * times holds forty arrangements until it closes them, closes their tabs or closes itself.
  */
-export interface ArrangementBook {
+export interface ArrangementBook extends Holdable {
   list(): Arrangement[]
   /**
    * Whether any arrangement seats this tab. A read of the live list rather than of a `list()` copy:
@@ -189,12 +190,12 @@ export interface ArrangementStoreOptions {
 }
 
 export class ArrangementStore implements ArrangementBook {
-  readonly #cell: ArrangementCell
+  readonly #cell: ArrangementCell & Holdable
   readonly #generateId: () => string
   readonly #now: () => number
 
   private constructor(cell: ArrangementCell, generateId: () => string, now: () => number) {
-    this.#cell = cell
+    this.#cell = holdable<Arrangement, ArrangementCell>(cell)
     this.#generateId = generateId
     this.#now = now
   }
@@ -241,13 +242,14 @@ export class ArrangementStore implements ArrangementBook {
    * normal session's — a private window that could bring back the normal session's panes would
    * leak it through the very interface that is supposed to keep nothing.
    *
-   * Normal windows share this store, which is deliberate and is why `WindowTabs` travels on
-   * every call: one document holds every window's recordings, and the caller's own tabs are what
+   * Normal windows share this store's document, each through a book of its own so that one can be
+   * held while its window closes (`holdable`). Sharing is deliberate and is why `WindowTabs` travels
+   * on every call: one document holds every window's recordings, and the caller's own tabs are what
    * keeps a window's activity confined to its own (R16).
    */
   bookFor(mode: BrowsingMode): ArrangementBook {
-    if (mode === 'private') return new ArrangementStore(memoryCell(), this.#generateId, this.#now)
-    return this
+    const cell = mode === 'private' ? memoryCell() : this.#cell
+    return new ArrangementStore(cell, this.#generateId, this.#now)
   }
 
   list(): Arrangement[] {
@@ -276,12 +278,15 @@ export class ArrangementStore implements ArrangementBook {
    * hand the file a document on every pass. `ArrangementController.keep` gates the common steady
    * state before it reaches here; this is the net for the states its gates cannot see, decided by
    * what the model answered rather than by a second opinion about what it would answer.
+   *
+   * Written as the change and not as the list it gave: a held write is replayed later, on a document
+   * another window may have changed since (`holdable`).
    */
   create(draft: ArrangementInput, window: WindowTabs): string | undefined {
     const complete = { ...draft, id: this.#generateId(), recordedAt: this.#now() }
     const next = createArrangement(this.#cell.read(), complete, window)
     if (!next.some((held) => held.id === complete.id)) return undefined
-    this.#cell.write(() => next)
+    this.#cell.write((arrangements) => createArrangement(arrangements, complete, window))
     return complete.id
   }
 
@@ -289,7 +294,7 @@ export class ArrangementStore implements ArrangementBook {
     const current = this.#cell.read()
     const next = updateArrangement(current, id, patch, window)
     if (isDeepStrictEqual(next, current)) return
-    this.#cell.write(() => next)
+    this.#cell.write((arrangements) => updateArrangement(arrangements, id, patch, window))
   }
 
   /**
@@ -326,6 +331,14 @@ export class ArrangementStore implements ArrangementBook {
 
   flush(): Promise<void> {
     return this.#cell.flush()
+  }
+
+  hold(): void {
+    this.#cell.hold()
+  }
+
+  release(): void {
+    this.#cell.release()
   }
 
   /**

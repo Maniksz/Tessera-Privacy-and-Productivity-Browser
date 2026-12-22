@@ -50,6 +50,7 @@ function context(overrides: Partial<RequestContext> = {}): RequestContext {
     url: 'https://example.com/',
     resourceType: 'script',
     documentUrl: 'https://news.example.org/article',
+    topUrl: 'https://news.example.org/article',
     method: 'GET',
     settings: defaultSettings(),
     webContentsId: null,

@@ -74,6 +74,14 @@ describe('isSameSite', () => {
   it('does not match different sites', () => {
     expect(isSameSite('https://example.com', 'https://example.org')).toBe(false)
   })
+
+  it('separates two different .co.uk registrations', () => {
+    expect(isSameSite('https://bbc.co.uk/', 'https://evil.co.uk/')).toBe(false)
+  })
+
+  it('treats unparseable provenance as cross-site', () => {
+    expect(isSameSite('not a url', 'https://example.com/')).toBe(false)
+  })
 })
 
 describe('hostMatchesRule', () => {

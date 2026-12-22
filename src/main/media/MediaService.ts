@@ -197,6 +197,7 @@ export class MediaService {
       fetch: this.#fetch,
       now: this.#now,
       directory: this.#directory(),
+      refererFor: this.#registry.refererSource(tabId),
       ...(this.#fallbackDirectory === undefined
         ? {}
         : { fallbackDirectory: this.#fallbackDirectory() })

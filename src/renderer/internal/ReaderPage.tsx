@@ -282,7 +282,7 @@ export function ReaderPage(): React.ReactNode {
         <h1 className="reader__title">{article.title ?? t('reader.untitled')}</h1>
         <p className="reader__meta">
           {article.byline !== null && (
-            <span className="reader__byline">{t('reader.byline', { name: article.byline })}</span>
+            <span className="reader__byline">{t('reader.byline', { author: article.byline })}</span>
           )}
           {published !== null && (
             /*

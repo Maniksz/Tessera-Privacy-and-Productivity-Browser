@@ -311,6 +311,14 @@ describe('requestUnlock answers the cases a dialogue would only make worse', () 
     await expect(promptFor(vault).requestUnlock(host)).resolves.toBe('unreadable')
     expect(host.presented).toEqual([])
   })
+
+  it('reports a silent reopen that a lock overtook as cancelled, never as unlocked', async () => {
+    const vault = fakeVault({
+      status: vaultStatus({ protection: 'keystore' }),
+      unlock: () => 'locked'
+    })
+    await expect(promptFor(vault).requestUnlock(fakeHost())).resolves.toBe('cancelled')
+  })
 })
 
 describe('requestMasterPassword derives its purpose from the vault and errs towards proof', () => {
@@ -401,6 +409,19 @@ describe('the questions each purpose asks, in order', () => {
       GOOD_PASSWORD
     ])
     expect(host.dismissals, 'the answered question stayed on screen').toBe(1)
+  })
+
+  it('takes the question down as cancelled when a lock overtook the unlock', async () => {
+    const vault = fakeVault({ unlock: () => 'locked' })
+    const prompt = promptFor(vault)
+    const host = fakeHost()
+    const request = prompt.requestUnlock(host)
+
+    typeText(prompt, host, GOOD_PASSWORD)
+    await submit(prompt, host)
+
+    await expect(request).resolves.toBe('cancelled')
+    expect(host.dismissals, 'the question stayed on screen').toBe(1)
   })
 
   it('asks a fresh vault for a new password and then for it again', async () => {

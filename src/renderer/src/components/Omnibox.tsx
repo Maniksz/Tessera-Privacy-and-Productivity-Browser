@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { TargetedEvent, TargetedKeyboardEvent } from 'preact'
 import type { SecurityState, TabState } from '@shared/model.js'
 import type { SettingsSnapshot } from '@shared/settings/definitions.js'
-import { omniboxDisplayValue } from '@shared/url/omnibox.js'
+import { isHomeUrl, omniboxDisplayValue } from '@shared/url/omnibox.js'
 import {
   OMNIBOX_MAX_TEXT,
   nextSelection,
@@ -64,6 +64,7 @@ export function Omnibox({
   const [value, setValue] = useState('')
   const [editing, setEditing] = useState(false)
   const [syncedUrl, setSyncedUrl] = useState<string | null>(null)
+  const [syncedTab, setSyncedTab] = useState(tab?.id)
   const inputRef = useRef<HTMLInputElement>(null)
   const formRef = useRef<HTMLFormElement>(null)
   /** The latest request's number. A presentation carrying any other is stale and is not walked. */
@@ -122,6 +123,21 @@ export function Omnibox({
     input.select()
   }, [focusRequest])
 
+  /*
+    A window that opens on the start page opens ready to type, like a new tab in one that is already up.
+
+    Here and not from the core: this document mounts after the first catalogue arrives, so an event sent when
+    the window was made could be gone before anything listened. Once, on the first address the window reports;
+    a window opening on a page leaves the caret to that page.
+  */
+  const firstAddressSeen = useRef(false)
+  const url = tab?.url ?? ''
+  useEffect(() => {
+    if (firstAddressSeen.current || url === '') return
+    firstAddressSeen.current = true
+    if (isHomeUrl(url)) inputRef.current?.focus()
+  }, [url])
+
   /**
    * Follows the tab's URL unless the user is mid-edit — overwriting someone's
    * half-typed address because a background load finished is maddening.
@@ -134,7 +150,16 @@ export function Omnibox({
   // Empty on the home page rather than showing `tessera://start/`, which tells the
   // user nothing and occupies the field they are about to type into.
   const currentUrl = omniboxDisplayValue(tab?.url ?? '')
-  if (!editing && currentUrl !== syncedUrl) {
+  /*
+    Another tab's address replaces the text even mid-edit: what was half typed belonged to the tab that is
+    gone from the front. Usually the field has lost focus by then, but a new tab keeps it here.
+  */
+  if (tab?.id !== syncedTab) {
+    setSyncedTab(tab?.id)
+    setSyncedUrl(currentUrl)
+    setValue(currentUrl)
+    setSuggestions(null)
+  } else if (!editing && currentUrl !== syncedUrl) {
     setSyncedUrl(currentUrl)
     setValue(currentUrl)
   }

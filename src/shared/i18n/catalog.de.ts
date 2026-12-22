@@ -411,7 +411,7 @@ export const de = {
   'reader.loading': 'Wird vorbereitet…',
   'reader.byline': 'Von {author}',
   'reader.published': 'Veröffentlicht {date}',
-  'reader.measured': '{minutes} Min. Lesezeit',
+  'reader.measured': '{found} Zeichen Artikeltext gefunden, mindestens {needed} sind nötig.',
   'reader.openOriginal': 'Originalseite öffnen',
   'reader.imageAlt': 'Bild aus dem Artikel',
   'reader.imageOpen': 'Dieses Bild öffnen',

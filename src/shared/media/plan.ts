@@ -31,6 +31,8 @@ import { isRetrievableUrl, mediaFileNameFor } from './url.js'
  *   - **Self-contained MP4 segments** (MP4 segments with no `#EXT-X-MAP`). Each is
  *     a complete file with its own `moov`; concatenating them produces something
  *     no player reads past the first one.
+ *   - **A stream whose `#EXT-X-MAP` changes on the way**, as a spliced-in advert's
+ *     does. One header cannot describe both halves, and the file would break there.
  */
 
 export interface PlannedSegment {
@@ -105,6 +107,10 @@ function planHls(playlist: HlsPlaylist, playlistUrl: string, track: MediaTrack):
       'separate-audio-track',
       'the variant carries video only; its audio is a separate rendition'
     )
+  }
+
+  if (playlist.initSegmentChanges) {
+    return refuse('format-changes', 'a second #EXT-X-MAP applies from a later segment on')
   }
 
   const initSegment = playlist.initSegment

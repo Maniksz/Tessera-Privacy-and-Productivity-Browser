@@ -40,7 +40,8 @@ export interface HlsVariantStream {
   /**
    * The `AUDIO` attribute: the rendition group this variant takes its audio from.
    *
-   * Non-null means the variant carries no audio of its own. That single fact
+   * Non-null means the variant carries no audio of its own: a group with a member
+   * that has no URI is the variant's own sound, and is null here. That single fact
    * decides whether a download can finish, so it is carried all the way out of
    * the parser rather than being resolved into a boolean here.
    */
@@ -70,6 +71,11 @@ export type HlsPlaylist =
       readonly segments: readonly HlsSegment[]
       /** `#EXT-X-MAP`: the fMP4 initialisation segment. Null for MPEG-2 TS. */
       readonly initSegment: HlsSegment | null
+      /**
+       * Another `#EXT-X-MAP` applies from some later segment on: a spliced-in advert, typically.
+       * `initSegment` then describes only part of the stream.
+       */
+      readonly initSegmentChanges: boolean
       readonly targetDurationSeconds: number | null
       readonly durationSeconds: number
       readonly live: boolean
@@ -256,7 +262,10 @@ interface ParseState {
   readonly variants: HlsVariantStream[]
   readonly renditions: HlsRendition[]
   readonly segments: HlsSegment[]
+  /** Audio groups with a member that has no URI: that sound is in the variant itself. */
+  readonly ownAudioGroups: Set<string>
   initSegment: HlsSegment | null
+  initSegmentChanges: boolean
   targetDurationSeconds: number | null
   drm: DrmStatus
   hasEndList: boolean
@@ -267,6 +276,15 @@ interface ParseState {
   pendingDuration: number | null
   pendingByteRange: string | null
   lastRange: { readonly url: string; readonly end: number } | null
+}
+
+/** Whether two initialisation segments are the same bytes, as far as a playlist can say. */
+function sameSource(a: HlsSegment | null, b: HlsSegment): boolean {
+  return (
+    a?.url === b.url &&
+    a.byteRange?.offset === b.byteRange?.offset &&
+    a.byteRange?.length === b.byteRange?.length
+  )
 }
 
 function applyTag(state: ParseState, line: string, playlistUrl: string): void {
@@ -288,7 +306,13 @@ function applyTag(state: ParseState, line: string, playlistUrl: string): void {
     const uri = attributes['URI']
     // A rendition without a URI is muxed into the variant streams; there is
     // nothing separate to offer.
-    if (uri === undefined) return
+    if (uri === undefined) {
+      const group = attributes['GROUP-ID']
+      if (attributes['TYPE']?.toUpperCase() === 'AUDIO' && group !== undefined) {
+        state.ownAudioGroups.add(group)
+      }
+      return
+    }
     const url = resolveMediaUrl(playlistUrl, uri)
     if (url === null) return
     state.renditions.push({
@@ -316,11 +340,16 @@ function applyTag(state: ParseState, line: string, playlistUrl: string): void {
     const url = resolveMediaUrl(playlistUrl, uri)
     if (url === null) return
     const range = attributes['BYTERANGE']
-    state.initSegment = {
+    const next = {
       url,
       durationSeconds: 0,
       byteRange: range === undefined ? null : parseByteRange(range, url, null)
     }
+    // Only once segments depend on the one before; a packager repeating the tag changes nothing.
+    if (state.segments.length > 0 && !sameSource(state.initSegment, next)) {
+      state.initSegmentChanges = true
+    }
+    state.initSegment = next
     return
   }
   if (line.startsWith('#EXT-X-TARGETDURATION:')) {
@@ -407,7 +436,9 @@ export function parseHlsPlaylist(text: string, playlistUrl: string): HlsPlaylist
     variants: [],
     renditions: [],
     segments: [],
+    ownAudioGroups: new Set(),
     initSegment: null,
+    initSegmentChanges: false,
     targetDurationSeconds: null,
     drm: NOT_PROTECTED,
     hasEndList: false,
@@ -431,7 +462,12 @@ export function parseHlsPlaylist(text: string, playlistUrl: string): HlsPlaylist
   if (state.variants.length > 0) {
     return {
       kind: 'master',
-      variants: state.variants,
+      // Resolved here rather than per tag: the group may be described after the variant naming it.
+      variants: state.variants.map((variant) =>
+        variant.audioGroupId !== null && state.ownAudioGroups.has(variant.audioGroupId)
+          ? { ...variant, audioGroupId: null }
+          : variant
+      ),
       renditions: state.renditions,
       drm: state.drm
     }
@@ -447,6 +483,7 @@ export function parseHlsPlaylist(text: string, playlistUrl: string): HlsPlaylist
     kind: 'media',
     segments: state.segments,
     initSegment: state.initSegment,
+    initSegmentChanges: state.initSegmentChanges,
     targetDurationSeconds: state.targetDurationSeconds,
     durationSeconds,
     // `#EXT-X-ENDLIST` is the authority: it is what says the playlist will not

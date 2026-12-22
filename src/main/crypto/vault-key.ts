@@ -358,7 +358,7 @@ export async function wrapVaultKey(options: WrapVaultKeyOptions): Promise<VaultK
   }
 
   let kdf: VaultKdf | null = null
-  let inner: Uint8Array = options.key
+  let wrapping: Uint8Array | null = null
   if (options.masterPassword !== null) {
     const cost = options.cost ?? VAULT_SCRYPT_COST
     kdf = {
@@ -368,8 +368,16 @@ export async function wrapVaultKey(options: WrapVaultKeyOptions): Promise<VaultK
       p: cost.p,
       salt: randomBytes(VAULT_SALT_BYTES).toString('base64')
     }
-    inner = sealDocument(await deriveWrappingKey(options.masterPassword, kdf), options.key)
+    wrapping = await deriveWrappingKey(options.masterPassword, kdf)
   }
+
+  // Asked here and not with the length above: the derivation is a wait, and a caller's buffer that is
+  // overwritten during it is the case this exists for. The file would open with the right password
+  // and hold a key that decrypts nothing, which nobody finds out before the old one is gone.
+  if (options.key.every((byte) => byte === 0)) {
+    throw new VaultKeyUnreadableError('refusing to wrap a vault key that has been overwritten')
+  }
+  const inner = wrapping === null ? options.key : sealDocument(wrapping, options.key)
 
   const innerText = Buffer.from(inner).toString('base64')
   // Asked once, here, rather than remembered from startup: a key store can appear between launches,

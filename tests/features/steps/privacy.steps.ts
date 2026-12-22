@@ -42,6 +42,7 @@ When(
       url,
       resourceType,
       documentUrl: target.documentUrl,
+      topUrl: target.documentUrl,
       method: 'GET',
       settings: target.settings,
       webContentsId: null
@@ -63,7 +64,7 @@ When('a response from {string} sets a cookie', (state: unknown, url: string) => 
   const target = scope(state)
   target.responseHeaders = filterResponseHeaders(
     { 'Set-Cookie': 'id=abc; Path=/', 'Content-Type': 'text/html' },
-    { documentUrl: target.documentUrl, requestUrl: url },
+    { topUrl: target.documentUrl, requestUrl: url, resourceType: 'image' },
     target.settings
   )
 })

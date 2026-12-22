@@ -982,17 +982,18 @@ async function main(): Promise<void> {
         onReload: () => tab.reload(false),
         onOpenLinkInNewTab: (url) => controller.createTab({ url, background: true }),
         onCopy: (text) => clipboard.writeText(text),
-        onSearchFor: (text) => {
+        onSearchFor: (input) => {
           /*
             Through `navigateFromInput`, not a second search resolver.
 
             That method is where the address-versus-search decision is made, deliberately in one place (spec
-            1) — so a selection that happens to *be* an address opens as one, exactly as it would from the
+            1) — so a selection that happens to *be* a web address opens as one, exactly as it would from the
             address bar. Building a search URL here would be a second opinion about what text means, and the
-            two would disagree the first time somebody selected `example.com`.
+            two would disagree the first time somebody selected `example.com`. Any other address arrives
+            here already marked as a search, because a page chose this text; see `page-addresses.ts`.
           */
           const opened = controller.createTab({})
-          controller.navigateFromInput(text, opened.id)
+          controller.navigateFromInput(input, opened.id)
         },
         onBlockElement: () => {
           const live = liveContentsOf(tab.view)
@@ -1131,7 +1132,7 @@ async function main(): Promise<void> {
     // Off or refused says what an empty plan says — no tab came back — so the same call answers it: that
     // empties the stored arrangements alongside the group memberships (R8).
     applySessionRestore([], restoreHost)
-    windows.createWindow({ privateMode: false }).createTab({})
+    windows.createWindow({ privateMode: false }).openNewTab()
   } else {
     applySessionRestore(plan.windows, restoreHost)
   }
@@ -1190,7 +1191,7 @@ async function main(): Promise<void> {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      windows?.createWindow({ privateMode: false }).createTab({})
+      windows?.createWindow({ privateMode: false }).openNewTab()
     }
   })
 

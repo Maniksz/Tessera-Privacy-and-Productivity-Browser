@@ -573,7 +573,7 @@ export const en = {
   'reader.loading': 'Preparing…',
   'reader.byline': 'By {author}',
   'reader.published': 'Published {date}',
-  'reader.measured': '{minutes} min read',
+  'reader.measured': '{found} characters of article text found, at least {needed} are needed.',
   'reader.openOriginal': 'Open the original page',
   'reader.imageAlt': 'Image from the article',
   'reader.imageOpen': 'Open this image',

@@ -39,9 +39,9 @@
     "release": "node scripts/release.mjs"
   },
   "dependencies": {
-    "electron-updater": "^6.8.9",
+    "electron-updater": "^6.8.11",
     "preact": "^10.29.8",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@babel/core": "^8.0.6",
@@ -54,7 +54,7 @@
     "@types/node": "^24.10.1",
     "@vitest/coverage-v8": "^4.1.10",
     "@vitest/eslint-plugin": "^1.6.24",
-    "electron": "^43.2.0",
+    "electron": "^43.10.1",
     "electron-builder": "^26.15.3",
     "electron-vite": "^5.0.0",
     "eslint": "^10.8.0",
@@ -73,7 +73,10 @@
       "electron-builder",
       "esbuild",
       "app-builder-bin"
-    ]
+    ],
+    "overrides": {
+      "electron-updater>semver": "^7.8.6"
+    }
   },
   "packageManager": "pnpm@10.32.1"
 }

@@ -1,6 +1,7 @@
 import type { MenuItemConstructorOptions } from 'electron'
 import type { Locale } from '@shared/i18n/catalog.js'
 import { menuLabel, type MenuLabelKey } from './menu-text.js'
+import { isWebAddress, selectionAsInput } from './page-addresses.js'
 
 /**
  * The menu a right-click on a page opens.
@@ -48,7 +49,8 @@ export interface PageContextMenuDeps {
   onReload(): void
   onOpenLinkInNewTab(url: string): void
   onCopy(text: string): void
-  onSearchFor(text: string): void
+  /** `input` is for `navigateFromInput`, and never leads anywhere but the web; see `selectionAsInput`. */
+  onSearchFor(input: string): void
   /** Enters picker mode: the next click on the page writes a hiding rule for what it lands on. */
   onBlockElement(): void
   /** Opens the account picker for this page, on the consent a menu item carries (R11, R12). */
@@ -63,21 +65,6 @@ export interface PageContextMenuDeps {
  * off — so it is cut here, at a length that still identifies what was selected.
  */
 export const MAX_SELECTION_LABEL = 24
-
-/**
- * True for a page where "block this element" makes no sense.
- *
- * A picked rule is keyed on a registrable domain, so a document with no host has nothing to key on — and
- * an internal page must never be filtered by a rule, or the user could hide the button that undoes it.
- */
-function isFilterable(pageUrl: string): boolean {
-  try {
-    const { protocol } = new URL(pageUrl)
-    return protocol === 'http:' || protocol === 'https:'
-  } catch {
-    return false
-  }
-}
 
 function truncate(text: string): string {
   const collapsed = text.replace(/\s+/g, ' ').trim()
@@ -102,11 +89,14 @@ export function pageContextMenuTemplate(deps: PageContextMenuDeps): MenuItemCons
     the user right-clicked a link is a menu that has misread them.
   */
   if (target.linkUrl !== '') {
-    items.push(
-      {
+    // Absent for a link to anything but the web: following it would be the core's load, not the page's.
+    if (isWebAddress(target.linkUrl)) {
+      items.push({
         label: t('page.openLinkInNewTab'),
         click: () => deps.onOpenLinkInNewTab(target.linkUrl)
-      },
+      })
+    }
+    items.push(
       {
         label: t('page.copyLinkAddress'),
         click: () => deps.onCopy(target.linkUrl)
@@ -141,7 +131,7 @@ export function pageContextMenuTemplate(deps: PageContextMenuDeps): MenuItemCons
       { label: t('page.copy'), click: () => deps.onCopy(target.selectionText) },
       {
         label: t('page.searchFor', { text: truncate(target.selectionText) }),
-        click: () => deps.onSearchFor(target.selectionText)
+        click: () => deps.onSearchFor(selectionAsInput(target.selectionText))
       },
       { type: 'separator' }
     )
@@ -159,12 +149,14 @@ export function pageContextMenuTemplate(deps: PageContextMenuDeps): MenuItemCons
 
     Absent rather than disabled where it cannot work: an item greyed out on every internal page teaches the
     user it is broken, whereas one that simply is not there on `tessera://settings` reads as "not applicable
-    here" — which it is.
+    here" — which it is. A picked rule is keyed on a registrable domain, so a document with no host has
+    nothing to key on, and an internal page must never be filtered by a rule, or the user could hide the
+    button that undoes it.
 
     Inside a text field it is also absent. The user right-clicking a textarea wants their text, and an item
     that arms a click-to-hide mode above the field they are typing in is a trap.
   */
-  if (deps.blockerEnabled && !target.isEditable && isFilterable(target.pageUrl)) {
+  if (deps.blockerEnabled && !target.isEditable && isWebAddress(target.pageUrl)) {
     items.push(
       { type: 'separator' },
       { label: t('page.blockElement'), click: () => deps.onBlockElement() }

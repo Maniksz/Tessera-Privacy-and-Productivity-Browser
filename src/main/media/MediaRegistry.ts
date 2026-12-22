@@ -10,14 +10,16 @@ import {
   setManifestState,
   type MediaFindingsState
 } from '@shared/media/findings.js'
-import { parseHlsPlaylist, type HlsPlaylist } from '@shared/media/hls.js'
+import { parseHlsPlaylist } from '@shared/media/hls.js'
+import { variantsOfMaster } from '@shared/media/master.js'
 import {
   sortVariantsByQuality,
   type ManifestState,
   type MediaFinding,
   type MediaVariant
 } from '@shared/media/model.js'
-import { fetchText, type MediaFetcher } from './fetch.js'
+import { refererFor } from '@shared/media/referer.js'
+import { fetchText, refererHeader, type MediaFetcher, type RefererSource } from './fetch.js'
 
 /**
  * What every tab is playing, assembled from the traffic the browser already makes.
@@ -76,6 +78,8 @@ export interface MediaResponseObservation extends MediaRequestObservation {
   /** From `Content-Length`, when the server sent a usable one. */
   readonly contentLength: number | null
   readonly statusCode: number
+  /** The `Referer` the page sent, or null when it sent none. */
+  readonly referrer: string | null
 }
 
 export interface MediaRegistryOptions {
@@ -105,6 +109,16 @@ export interface MediaRegistryOptions {
  */
 export const DEFAULT_MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
+/**
+ * Origins a tab's referrers are remembered for.
+ *
+ * A player talks to a handful of hosts. The ceiling is for the page that talks to thousands.
+ */
+export const MAX_REFERRER_ORIGINS = 32
+
+/** Request types a player fetches its playlist and segments with. */
+const PLAYER_RESOURCE_TYPES: ReadonlySet<string> = new Set(['media', 'xhr', 'other'])
+
 export interface MediaRegistryDiagnostics {
   /** Observations that threw. Non-zero means the wiring is handing over bad data. */
   readonly failedObservations: number
@@ -112,53 +126,6 @@ export interface MediaRegistryDiagnostics {
 }
 
 type ChangeListener = (tabId: string, findings: readonly MediaFinding[]) => void
-
-function variantsFromMaster(playlist: Extract<HlsPlaylist, { kind: 'master' }>): MediaVariant[] {
-  const streams = playlist.variants.map((stream, index) => ({
-    id: `v${index}`,
-    url: stream.url,
-    // The `AUDIO` attribute is the whole verdict on whether this can be
-    // downloaded: it says the audio lives in a separate rendition.
-    track: stream.audioGroupId === null ? ('muxed' as const) : ('video' as const),
-    // `BANDWIDTH` is mandatory and is the peak rate; `AVERAGE-BANDWIDTH` is
-    // optional. Preferring the mandatory one and falling back keeps a number in
-    // front of the user for playlists that omit either.
-    bandwidthBitsPerSecond: stream.bandwidthBitsPerSecond ?? stream.averageBandwidthBitsPerSecond,
-    width: stream.width,
-    height: stream.height,
-    codecs: stream.codecs,
-    // Not knowable from a master playlist; the media playlist decides it.
-    container: 'unknown' as const,
-    language: null,
-    name: null
-  }))
-
-  /*
-    Audio renditions are offered as their own qualities, and that is not a
-    consolation prize.
-
-    An alternative-audio playlist is self-contained, so it is one of the few things
-    on a page with separate tracks that *can* be downloaded to a complete file. A
-    user who wants the German commentary track, or the audio of a talk, gets it —
-    while the video variants beside it are refused with a reason.
-  */
-  const audio = playlist.renditions
-    .filter((rendition) => rendition.type === 'AUDIO')
-    .map((rendition, index) => ({
-      id: `a${index}`,
-      url: rendition.url,
-      track: 'audio' as const,
-      bandwidthBitsPerSecond: null,
-      width: null,
-      height: null,
-      codecs: null,
-      container: 'unknown' as const,
-      language: rendition.language,
-      name: rendition.name
-    }))
-
-  return [...streams, ...audio]
-}
 
 function variantsFromDash(representations: readonly DashRepresentation[]): MediaVariant[] {
   return representations.map((representation, index) => ({
@@ -188,7 +155,7 @@ function manifestFromHls(text: string, url: string): ManifestState {
   if (playlist.kind === 'master') {
     return {
       status: 'ready',
-      variants: sortVariantsByQuality(variantsFromMaster(playlist)),
+      variants: sortVariantsByQuality(variantsOfMaster(playlist)),
       // A master playlist states neither; its variants do.
       durationSeconds: null,
       live: false,
@@ -223,6 +190,11 @@ function manifestFromDash(text: string): ManifestState {
   }
 }
 
+/** Observed addresses passed `isRetrievableUrl` or came off the wire, so they parse; `''` matches nothing. */
+function originOf(url: string): string {
+  return URL.parse(url)?.origin ?? ''
+}
+
 export class MediaRegistry {
   readonly #fetch: MediaFetcher
   readonly #now: () => number
@@ -235,6 +207,13 @@ export class MediaRegistry {
   #failedObservations = 0
   #manifestsLoaded = 0
   readonly #listeners = new Set<ChangeListener>()
+  /**
+   * What each tab's page sent as its referrer, by the origin it sent it to (media plan R6, R9).
+   *
+   * Kept only for a tab that has a finding, only in memory, and gone with the findings. By origin,
+   * because a segment host sees what the page sent to *it*, never what another host was told.
+   */
+  readonly #referrers = new Map<string, Map<string, string>>()
   /** In-flight manifest loads, keyed by finding id, so a second ask joins the first. */
   readonly #loading = new Map<string, Promise<ManifestState>>()
 
@@ -291,7 +270,21 @@ export class MediaRegistry {
         normalizeContentType(observation.contentType),
         observation.contentLength
       )
+      this.#noteReferrer(tabId, observation)
     })
+  }
+
+  /**
+   * The `Referer` for a retrieval on this tab's behalf, by target address.
+   *
+   * A copy of what is known now, so a download goes on naming its page after the tab left it.
+   */
+  refererSource(tabId: string): RefererSource {
+    const known = new Map(this.#referrers.get(tabId))
+    return (url) => {
+      const observed = known.get(originOf(url))
+      return observed === undefined ? null : refererFor(observed, url)
+    }
   }
 
   /** In discovery order. Empty for a tab that is playing nothing. */
@@ -321,7 +314,7 @@ export class MediaRegistry {
       return inFlight ?? finding.manifest
     }
 
-    const load = this.#load(finding)
+    const load = this.#load(finding, this.refererSource(tabId))
     this.#loading.set(findingId, load)
     this.#apply(tabId, setManifestState(this.#state, tabId, findingId, { status: 'pending' }))
     try {
@@ -335,6 +328,7 @@ export class MediaRegistry {
 
   /** Everything this tab found, discarded. For navigation and for closing a tab. */
   forgetTab(tabId: string): void {
+    this.#referrers.delete(tabId)
     this.#apply(tabId, forgetTabFindings(this.#state, tabId))
   }
 
@@ -372,6 +366,19 @@ export class MediaRegistry {
       // `diagnostics`, where a test can assert on it.
       this.#failedObservations += 1
     }
+  }
+
+  #noteReferrer(tabId: string, observation: MediaResponseObservation): void {
+    if (!PLAYER_RESOURCE_TYPES.has(observation.resourceType)) return
+    if (this.findingsFor(tabId).length === 0) return
+    const known = this.#referrers.get(tabId) ?? new Map<string, string>()
+    this.#referrers.set(tabId, known)
+    const origin = originOf(observation.url)
+    // Removed first, so the newest is last and the one dropped below is the oldest.
+    known.delete(origin)
+    if (observation.referrer === null) return
+    known.set(origin, observation.referrer)
+    if (known.size > MAX_REFERRER_ORIGINS) known.delete([...known.keys()][0]!)
   }
 
   #record(
@@ -424,8 +431,10 @@ export class MediaRegistry {
    * whose finding is gone, so a navigation during the load is handled by the
    * write rather than by a check here that could only race it.
    */
-  async #load(finding: MediaFinding): Promise<ManifestState> {
-    const fetched = await fetchText(this.#fetch, finding.url, this.#maxManifestBytes)
+  async #load(finding: MediaFinding, referers: RefererSource): Promise<ManifestState> {
+    const fetched = await fetchText(this.#fetch, finding.url, this.#maxManifestBytes, {
+      headers: refererHeader(referers, finding.url)
+    })
     if (!fetched.ok) {
       return {
         status: 'failed',

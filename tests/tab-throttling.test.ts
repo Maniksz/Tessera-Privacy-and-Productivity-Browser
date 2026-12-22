@@ -50,7 +50,8 @@ describe('a tab view', () => {
       // Only handed on to Electron, which is the fake above.
       session: null as unknown as Session,
       settings: { ...defaultSettings(), 'splitView.throttleInactiveTiles': setting },
-      zoomPercent: null
+      zoomPercent: null,
+      focusOnNavigation: true
     })
     expect(electron.views[0]?.webPreferences['backgroundThrottling']).toBe(true)
   })

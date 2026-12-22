@@ -71,17 +71,17 @@ export function buildApplicationMenu(deps: MenuDeps): Menu {
       {
         label: t('menu.file.newTab'),
         accelerator: accel('newTab'),
-        click: () => focused()?.createTab({})
+        click: () => focused()?.openNewTab()
       },
       {
         label: t('menu.file.newWindow'),
         accelerator: accel('newWindow'),
-        click: () => windows.createWindow({ privateMode: false }).createTab({})
+        click: () => windows.createWindow({ privateMode: false }).openNewTab()
       },
       {
         label: t('menu.file.newPrivateWindow'),
         accelerator: accel('newPrivateWindow'),
-        click: () => windows.createWindow({ privateMode: true }).createTab({})
+        click: () => windows.createWindow({ privateMode: true }).openNewTab()
       },
       { type: 'separator' },
       {
@@ -229,7 +229,7 @@ export function buildApplicationMenu(deps: MenuDeps): Menu {
       {
         label: t('menu.view.focusAddressBar'),
         accelerator: accel('focusAddressBar'),
-        click: () => focused()?.emit('shortcut:triggered', { action: 'focusAddressBar' })
+        click: () => focused()?.focusAddressBar()
       },
       /*
         "Block element" needs a menu item even though the context menu is where people will find it.

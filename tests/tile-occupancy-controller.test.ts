@@ -1456,6 +1456,7 @@ describe('fillers closing through the close contract', () => {
       confirm: () => true,
       finish: (tabId) => h.forget(tabId),
       closeWindow: () => undefined,
+      held: [],
       shutdown: { begun: false }
     })
     h.routeClose = (tabId) => contract.closeTab(tabId)

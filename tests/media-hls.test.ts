@@ -227,6 +227,34 @@ low.m3u8
     expect(playlist.renditions).toEqual([])
   })
 
+  it('says a variant carries its own sound when its audio group has a member without a URI', () => {
+    // RFC 8216 §4.3.4.1: without a URI, the rendition is in the variant itself. The other languages
+    // beside it are extra, and the tag may come after the variant that names the group.
+    const playlist = parseHlsPlaylist(
+      `#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="mixed"
+one.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2,AUDIO="apart"
+two.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3,AUDIO="captions"
+three.m3u8
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="mixed",NAME="English"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="mixed",NAME="Deutsch",URI="de.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="apart",NAME="English",URI="en.m3u8"
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="captions",NAME="CC"
+#EXT-X-MEDIA:TYPE=AUDIO,NAME="no group"
+`,
+      PLAYLIST_URL
+    )
+    if (playlist.kind !== 'master') throw new Error('expected a master')
+    expect(playlist.variants.map((variant) => variant.audioGroupId)).toEqual([
+      null,
+      'apart',
+      'captions'
+    ])
+    expect(playlist.renditions).toHaveLength(2)
+  })
+
   it('records a rendition that states nothing but its URI', () => {
     const playlist = parseHlsPlaylist(
       `#EXTM3U
@@ -735,5 +763,45 @@ describe('key declarations', () => {
       scheme: 'unknown',
       detail: 'METHOD=AES-256-SOMETHING'
     })
+  })
+})
+
+describe('an initialisation segment that changes on the way', () => {
+  const changes = (body: string): boolean => {
+    const playlist = parseHlsPlaylist(`#EXTM3U\n${body}#EXT-X-ENDLIST\n`, PLAYLIST_URL)
+    if (playlist.kind !== 'media') throw new Error('expected a media playlist')
+    return playlist.initSegmentChanges
+  }
+
+  it.each([
+    ['none at all', '#EXTINF:4,\na.ts\n', false],
+    ['one', '#EXT-X-MAP:URI="i.mp4"\n#EXTINF:4,\na.m4s\n', false],
+    [
+      'the same one repeated',
+      '#EXT-X-MAP:URI="i.mp4"\n#EXTINF:4,\na.m4s\n#EXT-X-MAP:URI="i.mp4"\n#EXTINF:4,\nb.m4s\n',
+      false
+    ],
+    [
+      'a second one before any segment',
+      '#EXT-X-MAP:URI="i.mp4"\n#EXT-X-MAP:URI="j.mp4"\n#EXTINF:4,\na.m4s\n',
+      false
+    ],
+    [
+      'another file',
+      '#EXT-X-MAP:URI="i.mp4"\n#EXTINF:4,\na.m4s\n#EXT-X-MAP:URI="ad.mp4"\n#EXTINF:4,\nb.m4s\n',
+      true
+    ],
+    [
+      'another range of one file',
+      '#EXT-X-MAP:URI="i.mp4",BYTERANGE="9@0"\n#EXTINF:4,\na.m4s\n#EXT-X-MAP:URI="i.mp4",BYTERANGE="9@9"\n#EXTINF:4,\nb.m4s\n',
+      true
+    ],
+    [
+      'one that only starts later',
+      '#EXTINF:4,\na.ts\n#EXT-X-MAP:URI="i.mp4"\n#EXTINF:4,\nb.m4s\n',
+      true
+    ]
+  ])('%s', (_name, body, expected) => {
+    expect(changes(body)).toBe(expected)
   })
 })

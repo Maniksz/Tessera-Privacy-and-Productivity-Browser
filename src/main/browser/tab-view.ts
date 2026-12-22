@@ -14,6 +14,8 @@ export function createTabView(options: {
   session: Session
   settings: SettingsSnapshot
   zoomPercent: PaneZoom
+  /** False for a tab whose keyboard belongs to the address bar; see `TabOptions.addressBarFirst`. */
+  focusOnNavigation: boolean
 }): WebContentsView {
   const { settings } = options
   const view = new WebContentsView({
@@ -32,6 +34,7 @@ export function createTabView(options: {
       */
       preload: preloadFile('content'),
       additionalArguments: [preloadRoleArgument('content')],
+      focusOnNavigation: options.focusOnNavigation,
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,

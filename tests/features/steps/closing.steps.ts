@@ -166,6 +166,7 @@ Given('a window whose tabs are {string}', async (state: unknown, list: string) =
       window.order = window.order.filter((id) => id !== tabId)
     },
     closeWindow: () => window.requestClose(),
+    held: [],
     shutdown: new ShutdownSilence({ app: quit, updater: new EventEmitter() })
   })
   for (const name of window.order) window.contract.track(name)
