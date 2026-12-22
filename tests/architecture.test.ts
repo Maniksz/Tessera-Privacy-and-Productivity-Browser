@@ -3044,6 +3044,9 @@ describe('continuous integration', () => {
 
       `build` before `test:coverage` is not style. The bundle budgets read `out/`, and in CI a missing
       `out/` fails them — so the wrong order is a red pipeline rather than a silently skipped budget.
+
+      `install-electron` before `test:coverage` because the package has no install script: the binary is
+      fetched by whoever first requires `electron`, which was several test processes at once.
     */
     const gates = workflowCode('gates.yml')
     expect(gates, 'release.yml cannot call it without this').toMatch(/^ {2}workflow_call:/m)
@@ -3052,6 +3055,7 @@ describe('continuous integration', () => {
 
     const steps = [
       'pnpm install --frozen-lockfile',
+      'pnpm exec install-electron',
       'pnpm run build',
       'pnpm run lint',
       'pnpm run format:check',
@@ -3063,6 +3067,10 @@ describe('continuous integration', () => {
     expect(runs.indexOf('pnpm run build'), 'the tests run before the build').toBeLessThan(
       runs.indexOf('pnpm run test:coverage')
     )
+    expect(
+      runs.indexOf('pnpm exec install-electron'),
+      'the tests download Electron themselves'
+    ).toBeLessThan(runs.indexOf('pnpm run test:coverage'))
   })
 
   it('lets no gate fail quietly', () => {
