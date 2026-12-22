@@ -6,7 +6,6 @@ import {
   type LayoutChangeOptions,
   type TileOccupancyHost
 } from '@main/browser/TileOccupancyController.js'
-import { discardingSessionRecorder } from '@shared/session/model.js'
 import { dropZonesFor } from '@shared/split/dropzones.js'
 import { TILE_COUNT, type LayoutId, type Rect } from '@shared/split/layout.js'
 import { HOME_URL } from '@shared/url/omnibox.js'
@@ -1457,7 +1456,7 @@ describe('fillers closing through the close contract', () => {
       confirm: () => true,
       finish: (tabId) => h.forget(tabId),
       closeWindow: () => undefined,
-      sessionSlot: discardingSessionRecorder,
+      held: [],
       shutdown: { begun: false }
     })
     h.routeClose = (tabId) => contract.closeTab(tabId)
