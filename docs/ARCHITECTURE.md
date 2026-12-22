@@ -258,7 +258,8 @@ Die Einstellung nicht pro Kachel umschalten: Electron verwirft ein Verstecken, d
 Wert, mit dem sie entstanden sind.
 
 Unter Windows gilt ein minimiertes Fenster als versteckt. Ton läuft dort weiter, stumme
-Videos pausieren und starten beim Wiederherstellen von selbst.
+Videos pausieren und starten beim Wiederherstellen von selbst. Dasselbe gilt überall, solange
+Tab-Suche, Medien- oder Erweiterungs-Panel offen ist: Sie verstecken alle Kacheln.
 
 Die Schalter müssen vor `app.whenReady()` gesetzt sein — Chromium liest seine
 Kommandozeile während der Initialisierung. Deshalb liest `bootstrapFlags()` in

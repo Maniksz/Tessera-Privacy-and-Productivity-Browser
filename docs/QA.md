@@ -64,6 +64,7 @@ Systemauslastung prüfen.
 | 2.5 | **Hardware-Dekodierung prüfen** | Siehe unten |
 | 2.6 | In einem Tab in der Entwicklerkonsole `setInterval(() => (document.title = document.visibilityState), 500)` ausführen, dann einen anderen Tab öffnen | Der Titel in der Tab-Leiste wechselt auf `hidden` und beim Zurückkehren auf `visible` |
 | 2.7 | Kachelansicht mit vier Streams weglegen, eine Minute warten, zurückholen | Ton läuft weiter, CPU und GPU sinken; danach zeigen alle vier wieder Bild |
+| 2.8 | Bei vier Streams, einer davon stumm, die Tab-Suche öffnen, 30 Sekunden warten, schließen | Ton läuft weiter; danach laufen alle vier wieder, auch der stumme |
 
 ### Hardware-Dekodierung verifizieren
 
