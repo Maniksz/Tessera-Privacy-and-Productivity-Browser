@@ -579,7 +579,17 @@ async function main(): Promise<void> {
     // `passwords.autofill`, per call: switching it off has to reach the form already on screen.
     enabled: () => settings?.get('passwords.autofill') ?? true,
     // Read per call, so a language change reaches the next sign-in form rather than the next restart.
-    locale: () => uiLocale(settings)
+    locale: () => uiLocale(settings),
+    // A native box: the save bar is gone by now, and the page it was on must not learn of the vault.
+    warnNotWritten: async (target) => {
+      const options: Electron.MessageBoxOptions = {
+        type: 'warning',
+        message: translate(uiLocale(settings), 'passwords.notWritten')
+      }
+      await (target === undefined
+        ? dialog.showMessageBox(options)
+        : dialog.showMessageBox(target.window, options))
+    }
   })
 
   /*

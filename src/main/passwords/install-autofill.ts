@@ -152,6 +152,8 @@ export function installAutofill(deps: {
   /** `passwords.autofill`, per call, so switching it off reaches the form already on screen. */
   readonly enabled: () => boolean
   readonly locale: () => Locale
+  /** Tells the user that an answer on the save bar did not reach the disk. */
+  readonly warnNotWritten: (window: BrowserWindowController | undefined) => Promise<void>
 }): AutofillParts {
   const { vault, windows } = deps
   const service = new AutofillService({
@@ -163,7 +165,10 @@ export function installAutofill(deps: {
       return controller.privateMode ? 'private' : 'normal'
     },
     locale: deps.locale,
-    now: () => Date.now()
+    now: () => Date.now(),
+    onNotWritten: (viewId) => {
+      return deps.warnNotWritten(windows()?.controllerForWebContents(viewId))
+    }
   })
   const suggest = new AutofillSuggest({
     service,

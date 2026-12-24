@@ -144,8 +144,10 @@ export class PasswordVault implements AutofillVault, ImportTarget {
   /** The unreadable key file is from a newer version. See `VaultKeyNewerError`. */
   #keyNewer = false
   #sweep: ReturnType<typeof setInterval> | null = null
-  /** The lock still writing, if any. See `lock` and `flush`. */
-  #locking: Promise<void> | null = null
+  /** The lock still writing, if any, and what its write failed with. See `lock` and `flush`. */
+  #locking: Promise<WriteFailure | null> | null = null
+  /** A lock could not write its last changes, so they are gone. Until the vault is opened again. */
+  #lostOnLock = false
   /** How often `lock` was called. What was asked for before a lock must not outlive it. */
   #locks = 0
   /** The last write of the key file, settled either way. A lock waits for it; see `#rewrapKey`. */
@@ -306,6 +308,7 @@ export class PasswordVault implements AutofillVault, ImportTarget {
     this.#store = store
     this.#key = key
     this.#unreadable = false
+    this.#lostOnLock = false
     this.#noteActivity()
     return 'opened'
   }
@@ -355,6 +358,7 @@ export class PasswordVault implements AutofillVault, ImportTarget {
       idleTimeoutMs: this.#idleTimeoutMs(),
       // Never together with the document's: a vault whose key file is newer has no store to report on.
       ...(this.#keyNewer ? { newer: true } : {}),
+      ...(this.#lostOnLock ? { notWritten: true } : {}),
       ...documentStatusOf(this.#store)
     }
   }
@@ -430,6 +434,13 @@ export class PasswordVault implements AutofillVault, ImportTarget {
    *
    * A key file already being written is waited for too, so that once a lock has finished nothing of
    * the vault changes on disk any more. One not yet being written never will be; see `#rewrapKey`.
+   *
+   * ## When the write fails
+   *
+   * The vault is locked all the same: keeping the key until a full disk has room again would let a
+   * disk decide whether a lock is one. So this never rejects, and the changes that did not reach the
+   * disk are lost with the key. `flush` rejects while that lock is running, and `status` says so
+   * (`notWritten`) until the vault is opened again.
    */
   lock(): Promise<void> {
     const store = this.#store
@@ -440,23 +451,29 @@ export class PasswordVault implements AutofillVault, ImportTarget {
     this.#lastActivityAt = null
     const locking = this.#finishLock(this.#locking, this.#keyWrite, store, key)
     this.#locking = locking
-    void locking.then(() => {
+    return locking.then(() => {
       if (this.#locking === locking) this.#locking = null
     })
-    return locking
   }
 
+  /** @returns what the write of this lock, or of one it waited for, failed with */
   async #finishLock(
-    previous: Promise<void> | null,
+    previous: Promise<WriteFailure | null> | null,
     keyWrite: Promise<void>,
     store: PasswordStore | null,
     key: Uint8Array | null
-  ): Promise<void> {
-    // Cannot reject: the store reports a failed write rather than throwing it, every listener below
-    // is caught, and `#keyWrite` settles either way. So waiting on it never stops this lock from
-    // dropping its own key.
-    if (previous !== null) await previous
-    if (store !== null) await store.flush()
+  ): Promise<WriteFailure | null> {
+    // Cannot reject: a failed write is caught and answered as a value, every listener below is caught,
+    // and `#keyWrite` settles either way. So waiting on it never stops this lock from dropping its own
+    // key.
+    let failure = previous === null ? null : await previous
+    try {
+      await store?.flush()
+    } catch (error) {
+      failure ??= { error }
+      // Only a change can be lost: a lock writes the document whether or not there was one.
+      if (store?.writeFailed === true) this.#lostOnLock = true
+    }
     // Zeroed here rather than through `#dropKey`, which would reach whatever key an unlock since has
     // put in its place. Same reasoning as there about what zeroing is worth.
     if (key !== null) key.fill(0)
@@ -470,6 +487,7 @@ export class PasswordVault implements AutofillVault, ImportTarget {
     }
     // Last, because it seals with a copy: neither the key nor a listener has to wait for the disk.
     await keyWrite
+    return failure
   }
 
   /**
@@ -744,6 +762,7 @@ export class PasswordVault implements AutofillVault, ImportTarget {
     this.#file = null
     this.#unreadable = false
     this.#keyNewer = false
+    this.#lostOnLock = false
 
     await rm(this.#options.documentPath, { force: true })
     // Everything else that holds credentials beside the document: the temporaries its writes go
@@ -865,11 +884,12 @@ export class PasswordVault implements AutofillVault, ImportTarget {
    * Writes what is pending, including what a lock still in flight is writing.
    *
    * The shutdown's flush of the vault is usually the second half of a lock: see `lock` for why
-   * answering "no store, nothing to do" there lost the last change.
+   * answering "no store, nothing to do" there lost the last change. Rejects when that lock's write
+   * failed, for the same callers: a backup or a quit must not take the older file for the current one.
    */
   async flush(): Promise<void> {
-    const locking = this.#locking
-    if (locking !== null) await locking
+    const failure = await this.#locking
+    if (failure !== null) throw failure.error
     await this.#store?.flush()
   }
 
@@ -904,6 +924,11 @@ export class PasswordVault implements AutofillVault, ImportTarget {
   }
 }
 
+/** What a lock's write failed with. Wrapped, so that no value thrown can read as "it worked". */
+interface WriteFailure {
+  readonly error: unknown
+}
+
 /**
  * The part of `VaultStatus` about the document, from an open store; nothing from a locked vault.
  *
@@ -919,6 +944,7 @@ function documentStatusOf(store: PasswordStore | null): Partial<VaultStatus> {
     ...(outcome === 'newer' ? { newer: true } : {}),
     ...(outcome === 'invalid' ? { invalid: true } : {}),
     ...(store.readOnly ? { readOnly: true } : {}),
+    ...(store.writeFailed ? { notWritten: true } : {}),
     ...(unreadable > 0 ? { unreadableEntries: unreadable } : {})
   }
 }

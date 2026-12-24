@@ -14,6 +14,7 @@ import {
   type ScryptCost
 } from '@main/crypto/vault-key.js'
 import { sealDocument } from '@main/crypto/envelope.js'
+import { BookmarkStore } from '@main/data/BookmarkStore.js'
 import { createEncryptedDocumentCodec } from '@main/data/encrypted-codec.js'
 import { BackupService, type BackupServiceDeps } from '@main/backup/backup-service.js'
 import { collectBackup, createBackup, vaultInBackup } from '@main/backup/create-backup.js'
@@ -321,6 +322,19 @@ describe('the create channel', () => {
       allowedCost: CHEAP
     })
     expect(JSON.parse(new TextDecoder().decode(opened.payload))).toMatchObject({ createdAt: 42 })
+  })
+
+  it('writes no backup when a store could not be written first, so none seals an old state', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const dir = await mkdtemp(join(tmpdir(), 'tessera-backup-flush-'))
+    dirs.push(dir)
+    const filePath = join(dir, 'bookmarks.json')
+    const bookmarks = await BookmarkStore.open({ filePath, debounceMs: 60_000 })
+    // A directory in the file's place: the write is refused on every platform, and as root too.
+    await mkdir(filePath)
+    const { backup, written } = await service({ flush: () => bookmarks.flush() })
+    expect(await backup.create({ passphrase: PASSPHRASE })).toEqual({ outcome: 'failed' })
+    expect(written).toEqual([])
   })
 
   it('writes nothing when the dialog is cancelled', async () => {

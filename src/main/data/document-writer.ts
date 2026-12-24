@@ -42,15 +42,23 @@ export class DocumentWriter {
   /** Started by the first change since the last write, and by no other. */
   #deadline: ReturnType<typeof setTimeout> | null = null
   #failed = false
+  /** Changes scheduled so far, and how many of them the last successful write carried. */
+  #changes = 0
+  #written = 0
 
   constructor(options: DocumentWriterOptions) {
     this.#options = options
     this.#debounceMs = options.debounceMs ?? WRITE_DEBOUNCE_MS
   }
 
-  /** True while the last write that ran did not reach the disk. */
+  /**
+   * True while a change is missing on the disk because the last write failed.
+   *
+   * Not for every failed write: a flush of an unchanged document can fail as well, a lock's for
+   * instance, and then the file already holds everything there is to lose.
+   */
   get failed(): boolean {
-    return this.#failed
+    return this.#failed && this.#written < this.#changes
   }
 
   /** Writes soon: once the changes pause, and at the latest `MAX_WRITE_DELAY_MS` after the first. */
@@ -60,6 +68,7 @@ export class DocumentWriter {
       // the whole document again.
       this.flush().catch(() => undefined)
     }
+    this.#changes += 1
     if (this.#debounceMs === 0) {
       write()
       return
@@ -83,6 +92,7 @@ export class DocumentWriter {
     this.cancel()
     const { filePath, codec, name } = this.#options
     const snapshot = this.#options.snapshot()
+    const changes = this.#changes
     return this.enqueue(async () => {
       try {
         await mkdir(dirname(filePath), { recursive: true })
@@ -91,6 +101,7 @@ export class DocumentWriter {
         // truncated one. See `atomic-write.ts`.
         await writeFileAtomically(filePath, bytes, { mode: 0o600 })
         this.#failed = false
+        this.#written = changes
       } catch (error) {
         this.#failed = true
         console.error(`[${name}] write to ${filePath} failed:`, error)

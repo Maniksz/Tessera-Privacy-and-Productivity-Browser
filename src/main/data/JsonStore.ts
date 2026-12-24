@@ -397,7 +397,7 @@ export class JsonStore<T> {
   }
 
   /**
-   * True while the last write did not reach the disk, so what `get` answers is ahead of the file.
+   * True while a change did not reach the disk, so what `get` answers is ahead of the file.
    *
    * For a page that has to say so. The next write carries the whole document, and clears this.
    */

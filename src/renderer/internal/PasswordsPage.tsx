@@ -161,11 +161,18 @@ export function PasswordsPage(): React.ReactNode {
     [locale]
   )
 
-  const refresh = useCallback(async (): Promise<void> => {
+  /**
+   * Reads the list again and answers whether the last change is on the disk.
+   *
+   * A sentence like "Entry saved" waits for that answer. When it is no, the warning drawn from
+   * `vault.notWritten` stands alone instead of beside a success that did not happen.
+   */
+  const refresh = useCallback(async (): Promise<boolean> => {
     const answer = await invoke('passwords:list')
     setCredentials(answer.credentials)
     setNeverSaved(answer.neverSaved)
     setVault(answer.vault)
+    return answer.vault.notWritten !== true
   }, [])
 
   useEffect(() => {
@@ -258,9 +265,8 @@ export function PasswordsPage(): React.ReactNode {
     if (!globalThis.confirm(t('passwords.removeConfirm', { site: entry.origin }))) return
     void run(async () => {
       const answer = await invoke('passwords:remove', { id: entry.id })
-      if (answer.removed) setNotice(t('passwords.removed'))
       setRevealed(null)
-      await refresh()
+      if ((await refresh()) && answer.removed) setNotice(t('passwords.removed'))
     })
   }
 
@@ -270,8 +276,7 @@ export function PasswordsPage(): React.ReactNode {
       setEditing(null)
       setDraftPassword('')
       setRevealed(null)
-      setNotice(t('passwords.updated'))
-      await refresh()
+      if (await refresh()) setNotice(t('passwords.updated'))
     })
   }
 
@@ -290,8 +295,7 @@ export function PasswordsPage(): React.ReactNode {
       setDraftSite('')
       setDraftUsername('')
       setDraftNew('')
-      setNotice(t('passwords.created'))
-      await refresh()
+      if (await refresh()) setNotice(t('passwords.created'))
     })
   }
 
@@ -490,6 +494,13 @@ export function PasswordsPage(): React.ReactNode {
         {/* The table covers every member of the union, so this read is total. */}
         {t(PROTECTION_MESSAGES[vault.protection])}
       </p>
+
+      {/* As long as it is true, not until the next click: what it says is lost cannot be read again. */}
+      {vault.notWritten === true && (
+        <p className="passwords__notice passwords__notice--failed" role="alert">
+          {t(vault.unlocked ? 'passwords.notWritten' : 'passwords.notWrittenLocked')}
+        </p>
+      )}
 
       {notice !== null && (
         <p className="passwords__notice" role="status">

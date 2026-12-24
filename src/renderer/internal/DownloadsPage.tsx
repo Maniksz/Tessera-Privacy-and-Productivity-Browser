@@ -50,7 +50,7 @@ import { DOWNLOAD_ACTION_ICONS } from '../shared/download-icons.js'
  */
 
 export function DownloadsPage(): React.ReactNode {
-  const { locale } = useInternalI18n()
+  const { locale, t } = useInternalI18n()
   const tp = useMemo(
     () => pendingTranslator<DownloadMessageKey>(locale, DOWNLOAD_MESSAGES),
     [locale]
@@ -60,6 +60,8 @@ export function DownloadsPage(): React.ReactNode {
   const [privateWindow, setPrivateWindow] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
+  /** The list is empty and its file is not, so the button has to work once more. */
+  const [clearFailed, setClearFailed] = useState(false)
 
   const numberFormat = useMemo(() => downloadNumberFormat(locale), [locale])
   const timeFormat = useMemo(
@@ -139,8 +141,13 @@ export function DownloadsPage(): React.ReactNode {
 
   const clearFinished = (): void => {
     void run(async () => {
-      const { removed } = await downloadsApi.clear()
-      setNotice(tp('downloads.clearedCount', { count: removed }))
+      const answer = await downloadsApi.clear().catch(() => null)
+      setClearFailed(answer === null)
+      setNotice(
+        answer === null
+          ? t('storage.clearFailed')
+          : tp('downloads.clearedCount', { count: answer.removed })
+      )
       await refresh()
     })
   }
@@ -155,7 +162,7 @@ export function DownloadsPage(): React.ReactNode {
           type="button"
           className="downloads__clear"
           onClick={clearFinished}
-          disabled={finished.length === 0}
+          disabled={finished.length === 0 && !clearFailed}
         >
           {tp('downloads.clear')}
         </button>

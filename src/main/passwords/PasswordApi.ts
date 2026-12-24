@@ -83,6 +83,8 @@ export interface PasswordApiVault {
   update(id: string, patch: { username?: string; password?: string }): void
   remove(id: string): boolean
   forgetNeverSaved(url: string): void
+  /** Rejects when the document did not reach the disk; `status` then says so. */
+  flush(): Promise<void>
   lock(): Promise<void>
   /**
    * Writes the sealed document and the wrapped key into a directory. `0` means nothing was there.
@@ -195,14 +197,14 @@ export class PasswordApi {
    * entry" because the passwords tab happens to be in a private window would be a rule protecting
    * nobody. See `PasswordStore.create`.
    */
-  create(request: PasswordCreateRequest): PasswordCreateResponse {
-    return {
-      outcome: this.#vault.create({
-        url: request.url,
-        username: request.username,
-        password: request.password
-      })
-    }
+  async create(request: PasswordCreateRequest): Promise<PasswordCreateResponse> {
+    const outcome = this.#vault.create({
+      url: request.url,
+      username: request.username,
+      password: request.password
+    })
+    await this.#written()
+    return { outcome }
   }
 
   /**
@@ -213,22 +215,37 @@ export class PasswordApi {
    * spreading it would hand the store `{ password: undefined }` and claim an edit that was never asked
    * for, which here means overwriting a password with nothing.
    */
-  update(request: PasswordUpdateRequest): PasswordOkResponse {
+  async update(request: PasswordUpdateRequest): Promise<PasswordOkResponse> {
     this.#vault.update(request.id, {
       ...(request.username === undefined ? {} : { username: request.username }),
       ...(request.password === undefined ? {} : { password: request.password })
     })
+    await this.#written()
     return { ok: true }
   }
 
-  remove(request: PasswordRemoveRequest): PasswordRemoveResponse {
-    return { removed: this.#vault.remove(request.id) }
+  async remove(request: PasswordRemoveRequest): Promise<PasswordRemoveResponse> {
+    const removed = this.#vault.remove(request.id)
+    await this.#written()
+    return { removed }
   }
 
   /** Undoes a "never here", so a site the user changed their mind about can be offered again. */
-  forgetNeverSaved(request: PasswordForgetNeverSavedRequest): PasswordOkResponse {
+  async forgetNeverSaved(request: PasswordForgetNeverSavedRequest): Promise<PasswordOkResponse> {
     this.#vault.forgetNeverSaved(request.origin)
+    await this.#written()
     return { ok: true }
+  }
+
+  /**
+   * Waits until a change is on the disk, or has failed to get there.
+   *
+   * Every change waits here before it answers, so the status the page reads next is about this change
+   * and not the one before. A failure is not a rejection: the change was accepted and is in memory, and
+   * the page has a translated sentence for `VaultStatus.notWritten`, which an error message is not.
+   */
+  async #written(): Promise<void> {
+    await this.#vault.flush().catch(() => undefined)
   }
 
   // --- the lock ---------------------------------------------------------------
@@ -360,6 +377,7 @@ export class PasswordApi {
 
     const report = this.#vault.importChromeCsv(source.text)
     if (report === null) return { outcome: 'locked', vault: this.#vault.status() }
+    await this.#written()
     return {
       outcome: 'imported',
       report,

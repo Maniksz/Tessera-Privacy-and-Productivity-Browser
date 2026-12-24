@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -18,7 +18,13 @@ import { DownloadStore } from '@main/data/DownloadStore.js'
 import { FaviconStore } from '@main/data/FaviconStore.js'
 import { HistoryStore } from '@main/data/HistoryStore.js'
 import { ThumbnailStore, type CapturedImage } from '@main/data/ThumbnailStore.js'
-import { pendingClearText, type After } from '@main/shutdown.js'
+import {
+  ShutdownSequence,
+  nodeAfter,
+  pendingClearText,
+  type After,
+  type ShutdownReport
+} from '@main/shutdown.js'
 import type { InventoryPath } from '@shared/data/inventory.js'
 import type { StartedDownload } from '@shared/downloads/model.js'
 import { defaultSettings, type SettingsSnapshot } from '@shared/settings/definitions.js'
@@ -223,6 +229,78 @@ describe('clearing on exit, with the stores open', () => {
     expect(error).toHaveBeenCalledTimes(2)
   })
 
+  it('empties the rest when the history cannot be written, and fails at the end', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { dir } = await profile()
+    const historyFile = join(dir, 'history.json')
+    const downloadsFile = join(dir, 'downloads.json')
+    const history = await HistoryStore.open({ filePath: historyFile, debounceMs: 60_000 })
+    const downloads = await DownloadStore.open({ filePath: downloadsFile, debounceMs: 60_000 })
+    downloads.recorderFor('normal').start(started('done', join(dir, 'done.bin')))
+    downloads.recorderFor('normal').update('done', { state: 'completed' })
+    await downloads.flush()
+    // A directory in the file's place: the write is refused on every platform, and as root too.
+    await mkdir(historyFile)
+    const order: string[] = []
+    const { session, calls } = fakeSession()
+
+    await expect(
+      clearOnExit(['history', 'downloads', 'cache'], {
+        session,
+        stores: {
+          history,
+          downloads,
+          favicons: fakeCache('favicons', order),
+          thumbnails: fakeCache('thumbnails', order)
+        }
+      })
+    ).rejects.toThrow()
+
+    expect(order.slice(-2)).toEqual(['favicons.discardCopies', 'thumbnails.discardCopies'])
+    expect(JSON.parse(await readFile(downloadsFile, 'utf8'))).toMatchObject({ downloads: [] })
+    expect(calls).toEqual(['clearCache'])
+  })
+
+  it('keeps the note of a quit whose history did not reach the disk, and removes it once it does', async () => {
+    /*
+      The whole chain with the real store, note and sequence: the store used to answer a failed write
+      as done, so the note went and the next start had no reason to delete the history still on disk.
+    */
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { dir, path } = await profile()
+    const historyFile = path('historyFile')
+    const history = await HistoryStore.open({ filePath: historyFile, debounceMs: 60_000 })
+    const note = exitNoteAt(path)
+    await note.arm(true, ['history'])
+    const order: string[] = []
+    const stores: OpenStores = {
+      history,
+      downloads: null,
+      favicons: fakeCache('favicons', order),
+      thumbnails: fakeCache('thumbnails', order)
+    }
+    const quit = (): Promise<ShutdownReport> =>
+      new Promise((finish) => {
+        new ShutdownSequence({ after: nodeAfter, finish }).beforeQuit(() => ({
+          clear: note.clearing((due) =>
+            clearOnExit(due, { session: fakeSession().session, stores })
+          ),
+          flushes: [{ name: 'history', flush: () => history.flush() }]
+        }))
+      })
+
+    await mkdir(historyFile)
+    const refused = await quit()
+    expect(refused).toMatchObject({ clear: 'failed', hung: [] })
+    expect(refused.failed.map(({ name }) => name)).toEqual(['history'])
+    expect(await exists(path('pendingClearFile'))).toBe(true)
+
+    await rmdir(historyFile)
+    expect(await quit()).toEqual({ clear: 'done', hung: [], failed: [] })
+    expect(await exists(path('pendingClearFile'))).toBe(false)
+    await rm(dir, { recursive: true, force: true })
+  })
+
   it('touches no store for the Chromium categories alone', async () => {
     const { session, calls } = fakeSession()
     const stores: OpenStores = { history: null, downloads: null, favicons: null, thumbnails: null }
@@ -372,6 +450,32 @@ describe('clearing now, while the browser goes on', () => {
     expect(history.query()).toEqual([])
     recorder.recordVisit({ url: 'https://after.example/' })
     expect(history.query().map((visit) => visit.url)).toEqual(['https://after.example/'])
+  })
+
+  it('clears the session and what is in memory although a store refused, then says so', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { dir } = await profile()
+    const historyFile = join(dir, 'history.json')
+    const history = await HistoryStore.open({ filePath: historyFile, debounceMs: 60_000 })
+    await mkdir(historyFile)
+    const { session, calls } = fakeSession()
+    const forget = vi.fn()
+
+    await expect(
+      clearNow(['history', 'cache'], {
+        session,
+        stores: {
+          history,
+          downloads: null,
+          favicons: fakeCache('favicons', []),
+          thumbnails: fakeCache('thumbnails', [])
+        },
+        forget
+      })
+    ).rejects.toThrow()
+
+    expect(forget).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual(['clearCache'])
   })
 
   it('touches no store for a private window, only its session', async () => {

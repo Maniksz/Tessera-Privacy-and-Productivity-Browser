@@ -107,12 +107,13 @@ export const vaultStatusSchema = z.object({
   idleTimeoutMs: z.number(),
   /**
    * The following four only on an unlocked vault whose document did not load cleanly — and `newer`
-   * also on a locked one whose key file a newer version wrote.
+   * also on a locked one whose key file a newer version wrote. `notWritten` in either state.
    */
   newer: z.literal(true).exactOptional(),
   invalid: z.literal(true).exactOptional(),
   readOnly: z.literal(true).exactOptional(),
-  unreadableEntries: z.number().int().positive().exactOptional()
+  unreadableEntries: z.number().int().positive().exactOptional(),
+  notWritten: z.literal(true).exactOptional()
 })
 
 const _vaultStatusWireMatchesModel: SameShape<

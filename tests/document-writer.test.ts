@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rmdir } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -117,6 +117,7 @@ describe('DocumentWriter failures', () => {
     // A directory in the way: a rename onto it fails on every platform, and as root too.
     await mkdir(h.filePath)
     h.value.push('a')
+    h.writer.schedule()
 
     const failing = h.writer.flush()
     const alsoFailing = h.writer.flush()
@@ -148,6 +149,31 @@ describe('DocumentWriter failures', () => {
       `[test] write to ${h.filePath} failed:`,
       expect.anything()
     )
+  })
+
+  it('does not call a change missing that an earlier write carried', async () => {
+    const h = await writer()
+    h.writer.schedule()
+    await h.writer.flush()
+    await rm(h.filePath)
+    await mkdir(h.filePath)
+    await expect(h.writer.flush()).rejects.toThrow()
+    expect(h.writer.failed).toBe(false)
+    h.writer.schedule()
+    await expect(h.writer.flush()).rejects.toThrow()
+    expect(h.writer.failed).toBe(true)
+  })
+
+  it('still misses a change made while a write was on its way', async () => {
+    const h = await writer()
+    h.writer.schedule()
+    const first = h.writer.flush()
+    h.writer.schedule()
+    await first
+    await rm(h.filePath)
+    await mkdir(h.filePath)
+    await expect(h.writer.flush()).rejects.toThrow()
+    expect(h.writer.failed).toBe(true)
   })
 
   it('hands a failed task to its caller only', async () => {

@@ -328,7 +328,7 @@ describe('ExtensionStore.open', () => {
     expect(fake.loaded).toEqual(['/ext/one'])
   })
 
-  it('schedules no timer for a zero debounce, and one for the default', async () => {
+  it('schedules no timer for a zero debounce, and the write for the default', async () => {
     /*
       `debounceMs: 0` is a promise the shutdown path depends on: the change is on its way to disk
       when it is made, so a quit that only awaits `flush` cannot outrun it.
@@ -359,6 +359,7 @@ describe('ExtensionStore.open', () => {
     }
 
     expect(await withDebounce(0), 'a zero debounce must not wait for a timer').toBe(0)
-    expect(await withDebounce(250), 'a debounced write must be scheduled, not immediate').toBe(1)
+    // Two: one for the pause after the last change, one for the longest a change may wait.
+    expect(await withDebounce(250), 'a debounced write must be scheduled, not immediate').toBe(2)
   })
 })

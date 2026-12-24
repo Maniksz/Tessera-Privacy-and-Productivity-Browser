@@ -924,7 +924,8 @@ describe('JsonStore when the disk refuses', () => {
     const store = await open(filePath, codec)
 
     expect(store.get().items).toEqual(['a'])
-    expect(store.writeFailed).toBe(true)
+    // Nothing the user changed is missing on the disk, only the new form of it.
+    expect(store.writeFailed).toBe(false)
     // The old form, still readable at the next start.
     expect(JSON.parse(await readFile(filePath, 'utf8'))).toEqual({ version: 1, items: ['a'] })
   })

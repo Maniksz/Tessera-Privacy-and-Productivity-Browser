@@ -153,6 +153,10 @@ interface HarnessOptions {
   readonly stored?: StoredCredentialState
   readonly mode?: BrowsingMode | null
   readonly locale?: Locale
+  /** The disk refuses what the vault writes. */
+  readonly unwritable?: boolean
+  /** The window is gone by the time the warning is to be shown on it. */
+  readonly unshowable?: boolean
 }
 
 interface Harness {
@@ -162,6 +166,8 @@ interface Harness {
   readonly state: HarnessState
   readonly clock: { now: number }
   readonly writes: WriterCall[]
+  /** The views whose answer was reported as not on the disk. */
+  readonly notWritten: number[]
   /** What the service asked the vault for, to show what it did *not* ask for while refusing. */
   readonly reads: { lists: number; secrets: string[]; compared: ComparedCall[] }
 }
@@ -178,6 +184,8 @@ function harness(options: HarnessOptions = {}): Harness {
   const secrets = options.secrets ?? { [STORED.id]: SECRET }
   const writes: WriterCall[] = []
   const reads: Harness['reads'] = { lists: 0, secrets: [], compared: [] }
+
+  const notWritten: number[] = []
 
   const vault: AutofillVault = {
     isUnlocked: () => state.unlocked,
@@ -206,7 +214,14 @@ function harness(options: HarnessOptions = {}): Harness {
       noteUsed: (id) => {
         writes.push({ mode, call: 'used', id })
       }
-    })
+    }),
+    flush: () => {
+      // After the write or not at all: a flush before it would answer for the entry before this one.
+      expect(writes.length).toBeGreaterThan(0)
+      return options.unwritable === true
+        ? Promise.reject(new Error('disk full'))
+        : Promise.resolve()
+    }
   }
 
   const service = new AutofillService({
@@ -214,9 +229,15 @@ function harness(options: HarnessOptions = {}): Harness {
     enabled: () => state.enabled,
     modeFor: () => state.mode,
     locale: () => state.locale,
-    now: () => clock.now
+    now: () => clock.now,
+    onNotWritten: (viewId) => {
+      notWritten.push(viewId)
+      return options.unshowable === true
+        ? Promise.reject(new Error('window destroyed'))
+        : Promise.resolve()
+    }
   })
-  return { service, view: fakeView(), state, clock, writes, reads }
+  return { service, view: fakeView(), state, clock, writes, notWritten, reads }
 }
 
 function frame(overrides: Partial<AutofillFrame> = {}): AutofillFrame {
@@ -1087,6 +1108,47 @@ describe('what the user pressed on the save bar', () => {
 
     expect(writes).toHaveLength(1)
   })
+
+  it.each(['save', 'never'])('says so when "%s" did not reach the disk', async (answer) => {
+    const { service, view, notWritten } = harness({ unwritable: true })
+    service.reportSubmission(view, frame(), reportPayload())
+    const sentBefore = view.sent.length
+
+    service.answerSave(view, answer)
+
+    await vi.waitFor(() => expect(notWritten).toEqual([VIEW_ID]))
+    // To browser chrome only: what became of the vault is not the page's business.
+    expect(view.sent).toHaveLength(sentBefore)
+  })
+
+  it('survives a warning that cannot be shown any more', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { service, view } = harness({ unwritable: true, unshowable: true })
+    service.reportSubmission(view, frame(), reportPayload())
+    service.answerSave(view, 'save')
+    // Unhandled, this rejection would fail the run by itself.
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(1))
+    warn.mockRestore()
+  })
+
+  it('says nothing when it did', async () => {
+    const { service, view, notWritten } = harness()
+    service.reportSubmission(view, frame(), reportPayload())
+    service.answerSave(view, 'save')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(notWritten).toEqual([])
+  })
+
+  it.each(['save', 'never'])(
+    'expects nothing on the disk for "%s" in a private window',
+    async (answer) => {
+      const { service, view, notWritten } = harness({ unwritable: true, mode: 'private' })
+      service.reportSubmission(view, frame(), reportPayload())
+      service.answerSave(view, answer)
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(notWritten).toEqual([])
+    }
+  )
 
   it('writes nothing when no question was up at all', () => {
     const { service, view, writes } = harness()

@@ -121,6 +121,8 @@ interface FakeVaultOptions {
   readonly reset?: boolean
   /** `null` is what a locked vault answers an import with. */
   readonly imported?: ChromeImportResult | null
+  /** The disk refuses the write; the status says so only once the flush has run. */
+  readonly unwritable?: boolean
 }
 
 /**
@@ -156,6 +158,7 @@ class FakeVault implements PasswordApiVault, MasterPasswordVault {
   readonly #copies: number | Error
   readonly #reset: boolean
   readonly #imported: ChromeImportResult | null
+  readonly #unwritable: boolean
 
   constructor(options: FakeVaultOptions = {}) {
     this.#status = options.status ?? unlockedStatus()
@@ -167,6 +170,7 @@ class FakeVault implements PasswordApiVault, MasterPasswordVault {
     this.#copies = options.copies ?? 1
     this.#reset = options.reset ?? true
     this.#imported = options.imported === undefined ? importReport() : options.imported
+    this.#unwritable = options.unwritable ?? false
   }
 
   status(): VaultStatus {
@@ -210,6 +214,13 @@ class FakeVault implements PasswordApiVault, MasterPasswordVault {
 
   forgetNeverSaved(url: string): void {
     this.forgotten.push(url)
+  }
+
+  async flush(): Promise<void> {
+    await Promise.resolve()
+    if (!this.#unwritable) return
+    this.#status = { ...this.#status, notWritten: true }
+    throw new Error('ENOSPC: no space left on device')
   }
 
   async lock(): Promise<void> {
@@ -357,12 +368,12 @@ describe('revealing one password', () => {
 })
 
 describe('adding an entry', () => {
-  it('hands over the address as typed and reports what the vault made of it', () => {
+  it('hands over the address as typed and reports what the vault made of it', async () => {
     // Not reduced to an origin here: `PasswordStore` does that, so a pasted deep link is normalised in
     // the one place that also normalises what the save bar collects.
     const { api, vault } = harness({ createOutcome: 'updated' })
     expect(
-      api.create({
+      await api.create({
         url: 'https://example.com/login?session=abc',
         username: 'alice',
         password: 'hunter2'
@@ -375,9 +386,9 @@ describe('adding an entry', () => {
 })
 
 describe('editing an entry', () => {
-  it('sends no password key at all when the request carried no password', () => {
+  it('sends no password key at all when the request carried no password', async () => {
     const { api, vault } = harness()
-    expect(api.update({ id: 'pw-1', username: 'renamed' })).toEqual({ ok: true })
+    expect(await api.update({ id: 'pw-1', username: 'renamed' })).toEqual({ ok: true })
 
     const [edit] = vault.patches.slice(0, 1)
     expect(edit, 'the edit never reached the vault').not.toBeUndefined()
@@ -391,7 +402,7 @@ describe('editing an entry', () => {
     expect(edit!.patch).toStrictEqual({ username: 'renamed' })
   })
 
-  it('sends no password key for a request in the shape one that crossed IPC has', () => {
+  it('sends no password key for a request in the shape one that crossed IPC has', async () => {
     const { api, vault } = harness()
     /*
       The one type assertion in this file, and it is unavoidable: `PasswordUpdateRequest` declares
@@ -400,7 +411,7 @@ describe('editing an entry', () => {
       field. The runtime shape is the case worth testing; the compiler cannot express it.
     */
     const fromTheWire: unknown = { id: 'pw-1', username: 'renamed', password: undefined }
-    api.update(fromTheWire as PasswordUpdateRequest)
+    await api.update(fromTheWire as PasswordUpdateRequest)
 
     const [edit] = vault.patches.slice(0, 1)
     expect(edit, 'the edit never reached the vault').not.toBeUndefined()
@@ -408,9 +419,9 @@ describe('editing an entry', () => {
     expect(edit!.patch).toStrictEqual({ username: 'renamed' })
   })
 
-  it('sends a password the request did carry', () => {
+  it('sends a password the request did carry', async () => {
     const { api, vault } = harness()
-    expect(api.update({ id: 'pw-1', password: 'hunter3' })).toEqual({ ok: true })
+    expect(await api.update({ id: 'pw-1', password: 'hunter3' })).toEqual({ ok: true })
 
     const [edit] = vault.patches.slice(0, 1)
     expect(edit, 'the edit never reached the vault').not.toBeUndefined()
@@ -422,19 +433,19 @@ describe('editing an entry', () => {
 })
 
 describe('removing an entry and undoing a never-here', () => {
-  it('reports whether a row was actually removed', () => {
+  it('reports whether a row was actually removed', async () => {
     // `false` is what a second click on a stale row produces, and the page needs to tell it from a
     // removal that did something.
     const gone = harness({ removed: true })
     const already = harness({ removed: false })
-    expect(gone.api.remove({ id: 'pw-1' })).toEqual({ removed: true })
-    expect(already.api.remove({ id: 'pw-2' })).toEqual({ removed: false })
+    expect(await gone.api.remove({ id: 'pw-1' })).toEqual({ removed: true })
+    expect(await already.api.remove({ id: 'pw-2' })).toEqual({ removed: false })
     expect(gone.vault.removedIds).toEqual(['pw-1'])
   })
 
-  it('forgets the never-here for the origin it names', () => {
+  it('forgets the never-here for the origin it names', async () => {
     const { api, vault } = harness()
-    expect(api.forgetNeverSaved({ origin: 'https://bank.example' })).toEqual({ ok: true })
+    expect(await api.forgetNeverSaved({ origin: 'https://bank.example' })).toEqual({ ok: true })
     expect(vault.forgotten).toEqual(['https://bank.example'])
   })
 })
@@ -713,6 +724,23 @@ const EVERY_CALL = new Map<string, (api: PasswordApi, into: MasterPasswordHost) 
   ['resetVault', (api) => api.resetVault({ confirmation: RESET_VAULT_CONFIRMATION })],
   ['import', (api) => api.import()]
 ])
+
+describe('a change that does not reach the disk', () => {
+  it.each(['create', 'update', 'remove', 'forgetNeverSaved', 'import'])(
+    'is in the status by the time "%s" answers, and is not a rejection',
+    async (name) => {
+      const { api, host } = harness({ unwritable: true })
+      // Not rejected: an operating system's English sentence must not reach a translated page.
+      await EVERY_CALL.get(name)!(api, host)
+      expect(api.vaultStatus().vault.notWritten).toBe(true)
+    }
+  )
+
+  it('is in the import’s own answer too', async () => {
+    const { api } = harness({ unwritable: true })
+    expect(await api.import()).toMatchObject({ outcome: 'imported', vault: { notWritten: true } })
+  })
+})
 
 describe('the bound on what an open passwords tab can hold', () => {
   it('offers twelve operations and no thirteenth, so there is no export and no bulk read', () => {

@@ -343,6 +343,11 @@ export class PasswordStore {
     return this.#store.flush()
   }
 
+  /** True while a change did not reach the disk. See `JsonStore.writeFailed`. */
+  get writeFailed(): boolean {
+    return this.#store.writeFailed
+  }
+
   /** Stops writing for good; settles once a write already on its way has landed. See `JsonStore`. */
   abandon(): Promise<void> {
     return this.#store.abandon()
