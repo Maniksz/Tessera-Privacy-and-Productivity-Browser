@@ -637,6 +637,10 @@ export const invokeContract = {
     request: z.object({ tabId: z.string(), pinned: z.boolean() }),
     response: ok
   },
+  'tabs:setMuted': {
+    request: z.object({ tabId: z.string(), muted: z.boolean() }),
+    response: ok
+  },
   'tabs:reopenClosed': { request: nothing, response: z.object({ tabId: z.string().nullable() }) },
 
   // --- navigation ----------------------------------------------------------
@@ -877,12 +881,6 @@ export const invokeContract = {
       and keeps refused lines, and a screen that displayed what it *sent* would disagree with what was kept.
     */
     response: z.object({ outcome: z.enum(APPLY_USER_RULE_SOURCE_OUTCOMES) })
-  },
-
-  // --- media ---------------------------------------------------------------
-  'media:setTileMuted': {
-    request: z.object({ tileIndex: z.number().int().nonnegative(), muted: z.boolean() }),
-    response: splitStateSchema
   },
 
   // --- devtools ------------------------------------------------------------

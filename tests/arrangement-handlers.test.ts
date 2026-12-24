@@ -253,10 +253,9 @@ async function harness(tabs: string[]): Promise<Harness> {
     split,
     occupancy: seams.occupancy,
     setLayout: (layout) => seams.occupancy.chooseLayout(layout),
-    setTileMuted: (tileIndex, muted) => seams.audio.setMutedByUser(tileIndex, muted),
+    setTabMuted: (tabId, muted) => seams.audio.setMutedByUser(tabId, muted),
     activateTab: activate,
     closeTab,
-    resolveTab: (tabId) => (order.includes(tabId) ? fakeTab(tabId) : undefined),
     publish: () => {
       publishes += 1
     },

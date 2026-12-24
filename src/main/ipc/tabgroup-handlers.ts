@@ -65,6 +65,8 @@ export interface TabGroupWindow {
   >
   closeTab(tabId: string): void
   setTabPinned(tabId: string, pinned: boolean): void
+  setTabMuted(tabId: string, muted: boolean): void
+  isTabMuted(tabId: string): boolean
   resolveTab(tabId: string): { readonly pinned: boolean } | undefined
 }
 
@@ -142,7 +144,9 @@ export function registerTabGroupHandlers<W extends TabGroupWindow>(
       onDissolve: (groupId) => groups.dissolve(groupId),
       onCloseTab: (id) => controller.closeTab(id),
       onSetPinned: (id, pinned) => controller.setTabPinned(id, pinned),
-      isPinned: (id) => controller.resolveTab(id)?.pinned === true
+      isPinned: (id) => controller.resolveTab(id)?.pinned === true,
+      onSetMuted: (id, muted) => controller.setTabMuted(id, muted),
+      isMuted: (id) => controller.isTabMuted(id)
     })
     deps.showMenu(template, controller)
     return OK

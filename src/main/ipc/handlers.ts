@@ -250,6 +250,11 @@ export function registerIpcHandlers(deps: {
     return OK
   })
 
+  handle('tabs:setMuted', ({ tabId, muted }, event) => {
+    windows.resolve(event)?.setTabMuted(tabId, muted)
+    return OK
+  })
+
   handle('tabs:reopenClosed', (_payload, event) => {
     return { tabId: windows.resolve(event)?.reopenClosedTab() ?? null }
   })
@@ -589,13 +594,6 @@ export function registerIpcHandlers(deps: {
   })
 
   // --- media ---------------------------------------------------------------
-  handle('media:setTileMuted', ({ tileIndex, muted }, event) => {
-    const controller = windows.resolve(event)
-    if (!controller) throw new Error('No window for this request')
-    controller.setTileMuted(tileIndex, muted)
-    return controller.split.toState()
-  })
-
   // --- devtools ------------------------------------------------------------
   handle('devtools:toggle', ({ tabId }, event) => {
     windows.resolve(event)?.resolveTab(tabId)?.toggleDevTools()

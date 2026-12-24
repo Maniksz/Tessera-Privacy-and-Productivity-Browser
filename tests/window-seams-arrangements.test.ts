@@ -279,6 +279,7 @@ async function harness(options: {
       tabIds.forEach((tabId, index) => split.assignTab(tabId, index))
     },
     round: () => {
+      seams.audio.apply()
       seams.arrangements.keep()
     },
     activate: (tabId) => {
@@ -706,7 +707,7 @@ describe('the visible tiled view and its entry (U2)', () => {
   it('keeps each view its own tile sounds (KTD11)', async () => {
     const h = await harness({ tabs: ['a1', 'a2', 'b1', 'b2'], layout: '1x2' })
     h.seat(['a1', 'a2'])
-    h.seams.audio.setMutedByUser(1, true)
+    h.seams.audio.setMutedByUser('a2', true)
     h.round()
     const a = h.seams.arrangements.liveId ?? ''
     h.seams.arrangements.putAway()

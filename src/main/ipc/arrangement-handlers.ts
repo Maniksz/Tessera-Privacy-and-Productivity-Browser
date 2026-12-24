@@ -65,10 +65,9 @@ export interface ArrangementWindow {
   readonly split: Pick<SplitController, 'layout' | 'tileCount' | 'activeTabId' | 'tabIdAt'>
   readonly occupancy: Pick<TileOccupancyController, 'afterTabClosed' | 'releaseTab'>
   setLayout(layout: LayoutId): void
-  setTileMuted(tileIndex: number, muted: boolean): void
+  setTabMuted(tabId: string, muted: boolean): void
   activateTab(tabId: string): void
   closeTab(tabId: string): void
-  resolveTab(tabId: string): { setMuted(muted: boolean): void } | undefined
   /**
    * Schedules the window's broadcast round, for a change that moved nothing on screen and closed
    * nothing — ending a put-away view whose tiles held no start page — so the strip still hears the
@@ -208,10 +207,11 @@ function release(window: ArrangementWindow, tabId: string): boolean {
 
 function setMuted(window: ArrangementWindow, id: string, muted: boolean): void {
   if (window.arrangements.liveId === id) {
-    for (let tile = 0; tile < window.split.tileCount; tile++) window.setTileMuted(tile, muted)
+    for (let tile = 0; tile < window.split.tileCount; tile++) {
+      const tabId = window.split.tabIdAt(tile)
+      if (tabId !== null) window.setTabMuted(tabId, muted)
+    }
     return
   }
-  for (const tabId of window.arrangements.setMuted(id, muted)) {
-    window.resolveTab(tabId)?.setMuted(muted)
-  }
+  for (const tabId of window.arrangements.setMuted(id, muted)) window.setTabMuted(tabId, muted)
 }

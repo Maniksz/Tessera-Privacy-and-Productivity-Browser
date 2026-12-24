@@ -1,7 +1,11 @@
 import type { SplitController } from './SplitController.js'
 
 /**
- * Which tiles are allowed to make sound.
+ * Which tabs are allowed to make sound.
+ *
+ * A mute belongs to the tab. It used to be kept per tile, which left a tab without one impossible to mute and
+ * handed the silence of a muted tab on to whichever tab took its tile next. The flag on the tile is still
+ * written, because it is what a tiled view records when it is put away (KTD11), but it follows the tab in it.
  *
  * Extracted from `BrowserWindowController` because it is genuinely one idea — "only the tile you are looking at
  * makes sound, unless you said otherwise" — and because inside a window it could not be tested at all. The rule
@@ -20,17 +24,16 @@ export interface TileAudioHost {
   onlyActiveAudible(): boolean
   /** The second, near-identical setting; both are honoured because both exist in the settings screen. */
   muteAllButActive(): boolean
-  /**
-   * Mutes or unmutes the tab in a tile.
-   *
-   * By tile rather than by tab id, because a tile with no tab is a tile with nothing to mute and the host is the
-   * only side that can tell. Doing nothing for an empty tile is correct and is why this returns nothing.
-   */
-  setTileMuted(tileIndex: number, muted: boolean): void
+  /** Silences a tab's page or lets it be heard. Nothing happens for a tab that has gone. */
+  setTabMuted(tabId: string, muted: boolean): void
+  /** Whether the tab's page is silent right now, for whichever reason. */
+  isTabMuted(tabId: string): boolean
 }
 
 export class TileAudioController {
   private readonly host: TileAudioHost
+  /** The tabs the user silenced. The settings' silence is worked out on every `apply` and is not in here. */
+  readonly #mutedByUser = new Set<string>()
 
   constructor(host: TileAudioHost) {
     this.host = host
@@ -43,28 +46,55 @@ export class TileAudioController {
    * inefficiency: switching the active tile changes the answer for the tile being left as well as for the one
    * being entered, and a version that touched only one of them would leave sound coming from a tile nobody is
    * looking at. There are at most four.
+   *
+   * A tab with no tile keeps what it has. One the settings silenced would otherwise start playing the moment
+   * its tiled view is put away.
    */
   apply(): void {
     const onlyActive = this.host.onlyActiveAudible()
     const muteAllButActive = this.host.muteAllButActive()
 
-    for (let index = 0; index < this.host.split.tileCount; index++) {
-      this.host.setTileMuted(
-        index,
-        this.host.split.shouldTileBeMuted(index, onlyActive, muteAllButActive)
-      )
+    const { split } = this.host
+    for (let index = 0; index < split.tileCount; index++) {
+      const tabId = split.tabIdAt(index)
+      split.setTileMuted(index, tabId !== null && this.#mutedByUser.has(tabId))
+      if (tabId !== null) {
+        this.host.setTabMuted(tabId, split.shouldTileBeMuted(index, onlyActive, muteAllButActive))
+      }
     }
   }
 
   /**
-   * Records a mute the user asked for, then re-applies the policy.
+   * Records a mute the user asked for, then re-applies the policy. Any tab, on screen or not.
    *
    * Both halves, in that order. Writing the flag without re-applying would leave the view unmuted until the next
    * unrelated change; re-applying without writing it would unmute the tile again immediately, because the policy
    * is computed from the flag.
    */
-  setMutedByUser(tileIndex: number, muted: boolean): void {
-    this.host.split.setTileMuted(tileIndex, muted)
+  setMutedByUser(tabId: string, muted: boolean): void {
+    if (muted) this.#mutedByUser.add(tabId)
+    else this.#mutedByUser.delete(tabId)
+    if (this.host.split.tileOfTab(tabId) === null) this.host.setTabMuted(tabId, muted)
+    else this.apply()
+  }
+
+  /**
+   * Takes the tiles' own flags over for the tabs in them, for a tiled view that has just put its recorded
+   * sounds back. After a restart the record is the only place that still knows which of its tabs were muted.
+   */
+  adoptTiles(): void {
+    const { split } = this.host
+    for (let index = 0; index < split.tileCount; index++) {
+      const tabId = split.tabIdAt(index)
+      if (tabId === null) continue
+      if (split.tileAudio(index).muted) this.#mutedByUser.add(tabId)
+      else this.#mutedByUser.delete(tabId)
+    }
     this.apply()
+  }
+
+  /** What the tab's own menu offers to undo: a mute by hand, or one a setting left behind. */
+  isMuted(tabId: string): boolean {
+    return this.#mutedByUser.has(tabId) || this.host.isTabMuted(tabId)
   }
 }

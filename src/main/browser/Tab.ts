@@ -757,8 +757,10 @@ export class Tab {
 
   // --- audio ---------------------------------------------------------------
 
+  /** Silent when nothing changes: it is asked on every broadcast round, and a change starts another one. */
   setMuted(muted: boolean): void {
-    this.#live?.setAudioMuted(muted)
+    if (this.#live === null || this.#live.isAudioMuted() === muted) return
+    this.#live.setAudioMuted(muted)
     this.callbacks.onStateChanged(this)
   }
 

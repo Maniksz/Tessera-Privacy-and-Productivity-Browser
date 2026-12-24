@@ -225,7 +225,8 @@ export function createWindowSeams(internals: WindowInternals): WindowSeams {
     split: internals.split,
     onlyActiveAudible: () => internals.getSettings()['splitView.onlyActiveTileAudible'],
     muteAllButActive: () => internals.getSettings()['splitView.muteAllButActive'],
-    setTileMuted: (tileIndex, muted) => tabInTile(internals, tileIndex)?.setMuted(muted)
+    setTabMuted: (tabId, muted) => internals.tab(tabId)?.setMuted(muted),
+    isTabMuted: (tabId) => internals.tab(tabId)?.muted === true
   })
 
   /*
@@ -269,7 +270,7 @@ export function createWindowSeams(internals: WindowInternals): WindowSeams {
     },
     applyView: (view) => {
       internals.split.restoreView(view, internals.contentRect())
-      audio.apply()
+      audio.adoptTiles()
       internals.relayout()
       internals.broadcast()
     },
@@ -408,7 +409,7 @@ function askPageToExitFullscreen(internals: WindowInternals, tabId: string): voi
  *      muted tile from a view it was never part of.
  *
  * A window already on the single layout only has its pane emptied: there is no layout to change,
- * and the one tile's sound is the window's own, as it always was.
+ * and a mute stays with the tab that has it (`TileAudioController`).
  */
 function stowTiling(internals: WindowInternals, audio: TileAudioController): void {
   const { split } = internals

@@ -222,10 +222,9 @@ async function openWindow(
     split,
     occupancy: built.occupancy,
     setLayout: (next) => built.occupancy.chooseLayout(next),
-    setTileMuted: (tileIndex, muted) => split.setTileMuted(tileIndex, muted),
+    setTabMuted: () => {},
     activateTab: (tabId) => internals.activateTab(tabId),
     closeTab: (tabId) => internals.closeTab(tabId),
-    resolveTab: (tabId) => (order.includes(tabId) ? { setMuted: () => {} } : undefined),
     publish: () => {}
   }
   const handlers = new Map<string, (payload: unknown, event: IpcMainInvokeEvent) => unknown>()

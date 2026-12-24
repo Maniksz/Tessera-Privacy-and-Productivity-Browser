@@ -605,19 +605,15 @@ export function TabBar({
 
               <span className="tab__title">{tab.title || t('tab.untitled')}</span>
 
-              {tab.audible && (
+              {/* Muted too: a page that falls silent must not take the way back with it. */}
+              {(tab.audible || tab.muted) && (
                 <button
                   type="button"
                   className="tab__mute"
                   aria-label={t(tab.muted ? 'tab.unmute' : 'tab.mute')}
                   onClick={(event) => {
                     event.stopPropagation()
-                    if (tab.tileIndex !== null) {
-                      void invoke('media:setTileMuted', {
-                        tileIndex: tab.tileIndex,
-                        muted: !tab.muted
-                      })
-                    }
+                    void invoke('tabs:setMuted', { tabId: tab.id, muted: !tab.muted })
                   }}
                 >
                   <Icon name={tab.muted ? 'volume-off' : 'volume'} size={13} />

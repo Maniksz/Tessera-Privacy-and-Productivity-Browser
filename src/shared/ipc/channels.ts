@@ -69,6 +69,7 @@ export const INVOKE_CHANNELS = [
   'tabs:close',
   'tabs:activate',
   'tabs:setPinned',
+  'tabs:setMuted',
   'tabs:reopenClosed',
   /*
     Tab groups.
@@ -237,8 +238,6 @@ export const INVOKE_CHANNELS = [
   'split:toggleTileMaximized',
   'split:escape',
   ...WORKSPACE_CHANNELS,
-  // per-tile media
-  'media:setTileMuted',
   // developer tools
   'devtools:toggle',
   // i18n

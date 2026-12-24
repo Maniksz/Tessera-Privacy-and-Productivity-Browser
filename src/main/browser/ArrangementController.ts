@@ -488,7 +488,7 @@ export class ArrangementController {
    *
    * In the record because that is what `restore` puts back: a mute written only onto the tabs would be
    * undone by the first `applyView`, which applies the stored tile sounds. Each tile keeps its volume.
-   * Nothing for the view on screen — its sound is the tiles' (`TileAudioController.setMutedByUser`),
+   * Nothing for the view on screen — its sound is its tabs' (`TileAudioController.setMutedByUser`),
    * and the next `keep()` writes that down — and nothing for an id this window does not hold whole.
    */
   setMuted(id: string, muted: boolean): string[] {

@@ -36,6 +36,8 @@ function deps(overrides: Partial<TabContextMenuDeps> = {}): TabContextMenuDeps {
     onCloseTab: vi.fn(),
     onSetPinned: vi.fn(),
     isPinned: () => false,
+    onSetMuted: vi.fn(),
+    isMuted: () => false,
     ...overrides
   }
 }
@@ -233,5 +235,23 @@ describe('the colour names', () => {
   it('name every colour of the palette, for this menu and the tiled view entry’s alike', () => {
     expect(Object.keys(COLOR_LABELS).sort()).toEqual([...TAB_GROUP_COLORS].sort())
     expect(TAB_GROUP_COLORS.map((color) => translate('en', COLOR_LABELS[color]))).not.toContain('')
+  })
+})
+
+describe('muting from the menu', () => {
+  it('mutes a loud tab and unmutes a muted one', () => {
+    const loud = deps()
+    find(tabContextMenuTemplate(loud), 'Mute tab')?.click?.(
+      undefined as never,
+      undefined,
+      undefined as never
+    )
+    expect(loud.onSetMuted).toHaveBeenCalledWith('t1', true)
+
+    const muted = deps({ isMuted: () => true })
+    const items = tabContextMenuTemplate(muted)
+    expect(labels(items)).not.toContain('Mute tab')
+    find(items, 'Unmute tab')?.click?.(undefined as never, undefined, undefined as never)
+    expect(muted.onSetMuted).toHaveBeenCalledWith('t1', false)
   })
 })

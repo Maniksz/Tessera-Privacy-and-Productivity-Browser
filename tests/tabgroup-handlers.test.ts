@@ -41,6 +41,7 @@ interface FakeWindow extends TabGroupWindow {
   readonly groups: TabGroupController
   readonly closed: string[]
   readonly pinned: Map<string, boolean>
+  readonly muted: Map<string, boolean>
 }
 
 async function fakeWindow(
@@ -51,6 +52,7 @@ async function fakeWindow(
   let order = [...tabIds]
   const closed: string[] = []
   const pinned = new Map<string, boolean>()
+  const muted = new Map<string, boolean>()
   const groups = new TabGroupController({
     book: store.bookFor('normal'),
     tabOrder: () => order,
@@ -68,8 +70,11 @@ async function fakeWindow(
     groups,
     closed,
     pinned,
+    muted,
     closeTab: (tabId) => closed.push(tabId),
     setTabPinned: (tabId, value) => pinned.set(tabId, value),
+    setTabMuted: (tabId, value) => muted.set(tabId, value),
+    isTabMuted: (tabId) => muted.get(tabId) === true,
     resolveTab: (tabId) =>
       tabIds.includes(tabId) ? { pinned: pinned.get(tabId) === true } : undefined
   }
@@ -305,5 +310,20 @@ describe('a tab of a tiled view (U8, R10)', () => {
     call('tabs:contextMenu', { tabId: 'a1' })
     click(menu(), 'Remove from group')
     expect(window.groups.groups()).toEqual([])
+  })
+})
+
+describe('muting from a tab’s menu', () => {
+  it('mutes the tab, and offers the way back the next time', async () => {
+    const window = await fakeWindow(['a', 'b'])
+    const { call, menus } = register(window)
+
+    call('tabs:contextMenu', { tabId: 'b' })
+    click(menus[0]?.template, 'Mute tab')
+    expect([...window.muted]).toEqual([['b', true]])
+
+    call('tabs:contextMenu', { tabId: 'b' })
+    click(menus[1]?.template, 'Unmute tab')
+    expect(window.muted.get('b')).toBe(false)
   })
 })

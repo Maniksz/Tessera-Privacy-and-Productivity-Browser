@@ -1083,9 +1083,13 @@ export class BrowserWindowController implements PermissionHost {
     }
   }
 
-  setTileMuted(tileIndex: number, muted: boolean): void {
-    this.#seams.audio.setMutedByUser(tileIndex, muted)
+  setTabMuted(tabId: string, muted: boolean): void {
+    this.#seams.audio.setMutedByUser(tabId, muted)
     this.#scheduleBroadcast()
+  }
+
+  isTabMuted(tabId: string): boolean {
+    return this.#seams.audio.isMuted(tabId)
   }
 
   // --- fullscreen ----------------------------------------------------------
@@ -1397,6 +1401,7 @@ export class BrowserWindowController implements PermissionHost {
       this.#broadcastScheduled = false
       if (this.window.isDestroyed()) return
       // The tiling, kept on every settle (`ArrangementController.keep` says why here), then read once (KTD5).
+      this.#seams.audio.apply() // First: tabs may have changed tiles, and `keep` writes the tiles' mutes down.
       this.#seams.arrangements.keep()
       const arrangements = this.#seams.arrangements.summaries()
       /*

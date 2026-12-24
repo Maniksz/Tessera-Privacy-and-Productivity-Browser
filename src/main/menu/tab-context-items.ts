@@ -50,6 +50,8 @@ export interface TabContextMenuDeps {
   onCloseTab(tabId: string): void
   onSetPinned(tabId: string, pinned: boolean): void
   isPinned(tabId: string): boolean
+  onSetMuted(tabId: string, muted: boolean): void
+  isMuted(tabId: string): boolean
 }
 
 /**
@@ -102,11 +104,16 @@ export function tabContextMenuTemplate(deps: TabContextMenuDeps): MenuItemConstr
   }
 
   const pinned = deps.isPinned(deps.tabId)
+  const muted = deps.isMuted(deps.tabId)
   template.push(
     { type: 'separator' },
     {
       label: t(pinned ? 'tab.unpin' : 'tab.pin'),
       click: () => deps.onSetPinned(deps.tabId, !pinned)
+    },
+    {
+      label: t(muted ? 'tab.unmute' : 'tab.mute'),
+      click: () => deps.onSetMuted(deps.tabId, !muted)
     },
     { label: t('tab.close'), click: () => deps.onCloseTab(deps.tabId) }
   )
