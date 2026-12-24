@@ -159,7 +159,8 @@ export interface VaultStatus {
     What opening the document found, when it was not a clean load. Only ever present on an *unlocked*
     vault — a locked one has not read its document, and the count below must not reach anything that
     can ask while it is closed — and only when set, so a vault that loaded normally answers exactly the
-    four fields above. The exception is `newer` for a key file, which says nothing about the contents.
+    four fields above. The exceptions are `newer` for a key file and `notWritten`, which say nothing
+    about the contents.
   */
   /**
    * The document was written by a newer Tessera. What this version can read of it is shown, the file
@@ -176,6 +177,11 @@ export interface VaultStatus {
   readonly invalid?: true
   /** Nothing is written this run, for either reason above or a backup that could not be made. */
   readonly readOnly?: true
+  /**
+   * A change could not be written, on a full disk for instance. On an unlocked vault the changes
+   * are in memory and the next write carries them; on a locked one they are lost.
+   */
+  readonly notWritten?: true
   /** Entries kept as they were stored because they failed their schema; never offered or exported. */
   readonly unreadableEntries?: number
 }

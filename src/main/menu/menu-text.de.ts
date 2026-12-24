@@ -125,6 +125,10 @@ export const de = {
   'clearData.keepHistory': 'Verlauf und Downloads-Liste behalten',
   'clearData.cacheOnly': 'Nur den Cache',
   'clearData.cancel': 'Abbrechen',
+  'clearData.failed.message': 'Nicht alles konnte gelöscht werden',
+  'clearData.failed.detail':
+    'Ein Teil der Browserdaten ist noch da. Prüf, ob noch Speicherplatz frei ist, und lösch dann noch einmal.',
+  'clearData.failed.ok': 'OK',
   'panic.message': 'Alle Browsing-Spuren löschen und {app} beenden?',
   'panic.detail':
     'Verlauf, Downloads-Liste, Cookies, Seitenspeicher, Cache, alle offenen Tabs und die Website-Berechtigungen werden gelöscht, und der nächste Start stellt keine Tabs wieder her. Lesezeichen, Passwörter, Quick Links und Einstellungen bleiben, ebenso heruntergeladene Dateien.',

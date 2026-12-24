@@ -151,6 +151,8 @@ export const de = {
   'history.clearAll': 'Gesamten Verlauf löschen',
   'history.clearAllConfirm': 'Jeden Eintrag entfernen? Das lässt sich nicht zurücknehmen.',
   'history.removedCount': '{count} Einträge entfernt',
+  'storage.clearFailed':
+    'Nicht alles konnte von der Festplatte gelöscht werden. Prüf, ob noch Speicherplatz frei ist, und lösch dann noch einmal.',
   'history.groupLabel': '{group}, {count} Einträge',
 
   'bookmarks.title': 'Lesezeichen',
@@ -262,6 +264,10 @@ export const de = {
     'Die Tresordatei ließ sich nicht lesen und liegt als passwords.json.unreadable daneben. Der Tresor beginnt leer.',
   'passwords.documentReadOnly':
     'Die Tresordatei ließ sich nicht sichern, deshalb lässt sich bis zum nächsten Start nichts ändern.',
+  'passwords.notWritten':
+    'Deine letzte Änderung an den Passwörtern konnte nicht auf die Festplatte geschrieben werden. Prüf, ob noch Speicherplatz frei ist. {app} versucht es bei der nächsten Änderung, beim Sperren und beim Beenden noch einmal. Klappt auch das nicht, geht die Änderung verloren.',
+  'passwords.notWrittenLocked':
+    'Beim Sperren konnten die letzten Änderungen nicht auf die Festplatte geschrieben werden. Sie sind verloren. Prüf, ob noch Speicherplatz frei ist.',
 
   'passwords.masterPasswordTitle': 'Master-Passwort',
   'passwords.setMasterPassword': 'Master-Passwort setzen',

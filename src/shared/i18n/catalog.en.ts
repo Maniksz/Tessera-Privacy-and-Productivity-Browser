@@ -199,6 +199,9 @@ export const en = {
   'history.clearAll': 'Clear all history',
   'history.clearAllConfirm': 'Remove every entry? This cannot be undone.',
   'history.removedCount': '{count} entries removed',
+  /** History and the downloads list, whose pages both clear a file. */
+  'storage.clearFailed':
+    'Not everything could be deleted from the disk. Check that there is free space, then clear it again.',
   'history.groupLabel': '{group}, {count} entries',
 
   // bookmarks
@@ -359,6 +362,12 @@ export const en = {
     'The vault file could not be read and is kept as passwords.json.unreadable. The vault started empty.',
   'passwords.documentReadOnly':
     'The vault file could not be backed up, so nothing can be changed until the next start.',
+  /** Also the native warning after the save bar, so it has to stand on its own. */
+  'passwords.notWritten':
+    'Your last change to the passwords could not be written to disk. Check that there is free space. {app} tries again at the next change, when locking and when quitting. If that fails too, the change is lost.',
+  /** The vault is closed: the changes went with the key. */
+  'passwords.notWrittenLocked':
+    'When the vault was locked, the last changes could not be written to disk. They are lost. Check that there is free space.',
 
   /*
     The master password.

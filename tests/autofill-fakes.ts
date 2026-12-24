@@ -250,7 +250,8 @@ export function wiredAutofill(options: WiredOptions = {}) {
       noteUsed: (id) => {
         writes.push({ mode, call: 'used', id })
       }
-    })
+    }),
+    flush: () => Promise.resolve()
   }
 
   const service = new AutofillService({
@@ -258,7 +259,8 @@ export function wiredAutofill(options: WiredOptions = {}) {
     enabled: () => state.enabled,
     modeFor: () => 'normal',
     locale: () => 'en',
-    now: () => clock.now
+    now: () => clock.now,
+    onNotWritten: () => Promise.resolve()
   })
   const window = fakeWindow()
   const view = fakeView()

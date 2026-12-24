@@ -33,6 +33,8 @@ export function HistoryPage(): React.ReactNode {
   const [query, setQuery] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
+  /** The list is empty and its file is not, so the button has to work once more. */
+  const [clearFailed, setClearFailed] = useState(false)
 
   const timeFormat = useMemo(
     () => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }),
@@ -122,8 +124,13 @@ export function HistoryPage(): React.ReactNode {
     // Confirmed because it cannot be undone, and the store deletes rather than tombstones.
     if (!globalThis.confirm(t('history.clearAllConfirm'))) return
     void run(async () => {
-      const { removed } = await invoke('history:clear')
-      setNotice(t('history.removedCount', { count: removed }))
+      const answer = await invoke('history:clear').catch(() => null)
+      setClearFailed(answer === null)
+      setNotice(
+        answer === null
+          ? t('storage.clearFailed')
+          : t('history.removedCount', { count: answer.removed })
+      )
       await refresh(query)
     })
   }
@@ -144,7 +151,7 @@ export function HistoryPage(): React.ReactNode {
           type="button"
           className="history__clear"
           onClick={clearAll}
-          disabled={entries.length === 0}
+          disabled={entries.length === 0 && !clearFailed}
         >
           {t('history.clearAll')}
         </button>

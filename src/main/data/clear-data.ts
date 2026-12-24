@@ -118,6 +118,26 @@ export interface OpenClearing {
   readonly stores: OpenStores
 }
 
+/**
+ * Lets every step of a clearing run, and the first refusal out at the end.
+ *
+ * One file that cannot be written must not keep the rest on disk — and must not go unsaid either: the
+ * refusal is what keeps the note on the way out, and what "Clear Browsing Data…" tells the user.
+ */
+class Refusals {
+  readonly #errors: unknown[] = []
+
+  async collect(...steps: ReadonlyArray<Promise<unknown>>): Promise<void> {
+    for (const result of await Promise.allSettled(steps)) {
+      if (result.status === 'rejected') this.#errors.push(result.reason)
+    }
+  }
+
+  throwFirst(): void {
+    if (this.#errors.length > 0) throw this.#errors[0]
+  }
+}
+
 /** A store a category needs; its absence fails the clearing, which keeps the note. */
 function required<T>(store: T | null, name: string): T {
   if (store === null)
@@ -134,30 +154,38 @@ async function clearOpenStores(
   stores: OpenStores,
   seal: boolean
 ): Promise<void> {
-  if (due.includes('history')) {
-    const history = required(stores.history, 'history')
-    const favicons = required(stores.favicons, 'favicons')
-    const thumbnails = required(stores.thumbnails, 'thumbnails')
-    if (seal) {
-      history.seal()
-      favicons.seal()
-      thumbnails.seal()
-    }
-    history.clear()
-    await Promise.all([favicons.clear(), thumbnails.clear()])
-    await Promise.all([
-      history.discardCopies(),
-      favicons.discardCopies(),
-      thumbnails.discardCopies()
-    ])
+  const refusals = new Refusals()
+  if (due.includes('history')) await refusals.collect(clearOpenHistory(stores, seal))
+  if (due.includes('downloads')) await refusals.collect(clearOpenDownloads(stores, seal))
+  refusals.throwFirst()
+}
+
+async function clearOpenHistory(stores: OpenStores, seal: boolean): Promise<void> {
+  const history = required(stores.history, 'history')
+  const favicons = required(stores.favicons, 'favicons')
+  const thumbnails = required(stores.thumbnails, 'thumbnails')
+  if (seal) {
+    history.seal()
+    favicons.seal()
+    thumbnails.seal()
   }
-  if (due.includes('downloads')) {
-    const downloads = required(stores.downloads, 'downloads')
-    if (seal) downloads.seal()
-    // Keeps what is still running: see `DownloadStore.clear`.
-    downloads.clear()
-    await downloads.discardCopies()
-  }
+  history.clear()
+  const refusals = new Refusals()
+  await refusals.collect(favicons.clear(), thumbnails.clear())
+  await refusals.collect(
+    history.discardCopies(),
+    favicons.discardCopies(),
+    thumbnails.discardCopies()
+  )
+  refusals.throwFirst()
+}
+
+async function clearOpenDownloads(stores: OpenStores, seal: boolean): Promise<void> {
+  const downloads = required(stores.downloads, 'downloads')
+  if (seal) downloads.seal()
+  // Keeps what is still running: see `DownloadStore.clear`.
+  downloads.clear()
+  await downloads.discardCopies()
 }
 
 /**
@@ -170,9 +198,11 @@ export async function clearOnExit(
   { session, stores }: OpenClearing
 ): Promise<void> {
   const due = dueOnExit(categories)
+  const refusals = new Refusals()
+  await refusals.collect(clearOpenStores(due, stores, true))
+  await refusals.collect(clearChromium(session, due))
   try {
-    await clearOpenStores(due, stores, true)
-    await clearChromium(session, due)
+    refusals.throwFirst()
   } catch (error) {
     console.error('[shutdown] clearing on exit failed:', error)
     throw error
@@ -202,9 +232,11 @@ export async function clearNow(
   { session, stores, forget }: NowClearing
 ): Promise<DataCategory[]> {
   const due = dueNow(chosen)
-  if (stores !== null) await clearOpenStores(due, stores, false)
+  const refusals = new Refusals()
+  if (stores !== null) await refusals.collect(clearOpenStores(due, stores, false))
   forget(due)
-  await clearChromium(session, due)
+  await refusals.collect(clearChromium(session, due))
+  refusals.throwFirst()
   return due
 }
 
@@ -241,22 +273,18 @@ export async function clearFilesOf(
   due: readonly DataCategory[],
   { session, path, files = nodeClearingFiles }: FileClearing
 ): Promise<void> {
-  const refusals: unknown[] = []
-  const attempt = (work: () => Promise<void>): Promise<void> =>
-    work().catch((error: unknown) => {
-      refusals.push(error)
-    })
+  const refusals = new Refusals()
   for (const name of filesOf(due)) {
     const target = path(name)
     if (name.endsWith('Dir')) {
-      await attempt(() => files.removeDirectory(target))
+      await refusals.collect(files.removeDirectory(target))
       continue
     }
-    await attempt(() => files.removeFile(target))
-    await attempt(() => files.removeCopiesOf(target))
+    await refusals.collect(files.removeFile(target))
+    await refusals.collect(files.removeCopiesOf(target))
   }
-  await clearChromium(session, due)
-  if (refusals.length > 0) throw refusals[0]
+  await refusals.collect(clearChromium(session, due))
+  refusals.throwFirst()
 }
 
 /** A note on disk: missing reads as `null`; written owner-only and atomically. */

@@ -143,6 +143,14 @@ Dazu gilt:
   Schreibvorgang aus, weil sie Daten verwerfen kann. Was das Öffnen sonst entschieden
   hat (Migration, neue Kodierung, Standardwerte nach der Quarantäne), geht in genau
   einen Flush.
+- **Wann geschrieben wird.** `JsonStore` und `SettingsStore` teilen sich `DocumentWriter`
+  (`main/data/document-writer.ts`): 250 ms nach der letzten Änderung, spätestens 2 s nach
+  der ersten. Ohne die Höchstwartezeit verschob stetiges Ändern das Schreiben beliebig.
+- **`flush()` lehnt ab, wenn nichts auf der Platte ankam.** Wer darauf wartet, muss es
+  behandeln: Die Beenden-Notiz bleibt, ein Backup bricht ab. Die Warteschlange läuft weiter,
+  und der nächste Schreibvorgang trägt das ganze Dokument erneut. Ein zeitgesteuerter
+  Schreibvorgang wird nur geloggt. Beim Öffnen und in `SessionStore.beginRun` hält ein
+  Schreibfehler den Start nicht auf.
 - `SettingsStore` hat keine Version und behält sein eigenes Verhalten, auch den
   Startabbruch, wenn die Quarantäne-Kopie scheitert; er teilt nur den Kopier-Helfer aus
   `main/data/quarantine.ts`.
@@ -437,7 +445,10 @@ Electron und mit eingereichten Zeitgebern testbar; `index.ts` verdrahtet nur.
   `PasswordVault.lock()` merkt sich sein laufendes Promise, und `flush()` wie
   `resetVault()` warten darauf. Vorher fand der Flush beim Beenden keinen Store mehr vor,
   und die letzte Änderung ging verloren: unter Windows beim Schließen des letzten
-  Fensters per X (QA 7.11).
+  Fensters per X (QA 7.11). Scheitert das Schreiben beim Sperren, sperrt der Tresor
+  trotzdem: `lock()` lehnt nie ab und nullt den Schlüssel, die Änderungen gehen mit ihm
+  verloren. `flush()` lehnt in dieser Zeit ab, und `VaultStatus.notWritten` sagt es der
+  Passwortseite bis zum nächsten Öffnen.
 
 ## Plattformen
 

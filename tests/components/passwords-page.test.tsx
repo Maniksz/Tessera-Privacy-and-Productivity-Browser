@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PasswordsPage } from '@renderer-internal/PasswordsPage.js'
 import { catalogs } from '@shared/i18n/catalog.js'
 import type { PasswordSummary } from '@shared/passwords/model.js'
@@ -33,9 +33,15 @@ const alice: PasswordSummary = {
 
 function installBridge(
   document: Partial<VaultStatus>,
-  credentials: readonly PasswordSummary[] = [alice]
+  {
+    credentials = [alice],
+    afterRemoval = {}
+  }: {
+    readonly credentials?: readonly PasswordSummary[]
+    readonly afterRemoval?: Partial<VaultStatus>
+  } = {}
 ): void {
-  const vault: VaultStatus = {
+  let vault: VaultStatus = {
     protection: 'keystore',
     unlocked: true,
     unreadable: false,
@@ -49,6 +55,9 @@ function installBridge(
           return Promise.resolve({ locale: 'de', messages: catalogs.de })
         case 'passwords:list':
           return Promise.resolve({ credentials, neverSaved: [], vault })
+        case 'passwords:remove':
+          vault = { ...vault, ...afterRemoval }
+          return Promise.resolve({ removed: true })
         default:
           return Promise.reject(new Error(`unexpected channel ${channel}`))
       }
@@ -59,14 +68,18 @@ function installBridge(
   setBridge(bridge as unknown as OwnBrowserInternalBridge)
 }
 
-async function rendered(document: Partial<VaultStatus>): Promise<void> {
-  installBridge(document)
+async function rendered(
+  document: Partial<VaultStatus>,
+  afterRemoval: Partial<VaultStatus> = {}
+): Promise<void> {
+  installBridge(document, { afterRemoval })
   render(<PasswordsPage />)
   await waitFor(() => expect(screen.getByText('alice')).toBeTruthy())
 }
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   setBridge(undefined)
 })
 
@@ -163,7 +176,7 @@ describe('a vault that shows no entries', () => {
   const LOCKED = 'Entsperre den Tresor, um deine Passwörter zu sehen.'
 
   async function opened(document: Partial<VaultStatus>): Promise<void> {
-    installBridge(document, [])
+    installBridge(document, { credentials: [] })
     render(<PasswordsPage />)
     await waitFor(() => expect(screen.getByRole('searchbox')).toBeTruthy())
   }
@@ -191,5 +204,37 @@ describe('a vault that shows no entries', () => {
   it('still says so when an open one is empty', async () => {
     await opened({ unlocked: true })
     expect(await screen.findByText(EMPTY)).toBeTruthy()
+  })
+})
+
+describe('a change that did not reach the disk', () => {
+  const failed = /konnte nicht auf die Festplatte geschrieben werden/
+
+  async function removeAlice(afterRemoval: Partial<VaultStatus>): Promise<void> {
+    vi.stubGlobal('confirm', () => true)
+    await rendered({}, afterRemoval)
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Eintrag für https://example.com entfernen' })
+    )
+  }
+
+  it('is said as an alert, and not beside a success', async () => {
+    await removeAlice({ notWritten: true })
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(failed))
+    expect(screen.queryByText('Eintrag entfernt')).toBeNull()
+  })
+
+  it('leaves the usual confirmation alone when the write worked', async () => {
+    await removeAlice({})
+    await waitFor(() => expect(screen.getByText('Eintrag entfernt')).toBeTruthy())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('says after a lock that the changes are lost, not that they will be tried again', async () => {
+    await rendered({ unlocked: false, notWritten: true })
+    const alert = screen.getByRole('alert').textContent
+    expect(alert).toMatch(/verloren/)
+    expect(alert).not.toMatch(/noch einmal/)
   })
 })

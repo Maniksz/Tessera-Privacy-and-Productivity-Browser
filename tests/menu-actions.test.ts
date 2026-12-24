@@ -370,12 +370,29 @@ describe('Clear Browsing Data…', () => {
     expect(log).toEqual(['default.clearCache'])
   })
 
-  it('logs, rather than throws, a clearing that fails', async () => {
+  it('logs a clearing that fails and says so in a second box, rather than throwing', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const { actions, sessions } = await harness({ answer: press('clearData.cacheOnly') })
+    const { actions, sessions, asked } = await harness({
+      answer: (box) =>
+        box.type === 'question' ? en('clearData.cacheOnly') : en('clearData.failed.ok')
+    })
     vi.spyOn(sessions.normal, 'clearCache').mockRejectedValue(new Error('busy'))
     await expect(actions.clearData()).resolves.toBeUndefined()
     expect(error).toHaveBeenCalled()
+    expect(asked).toHaveLength(2)
+    expect(asked[1]?.window?.name).toBe('recent')
+    expect(asked[1]?.box).toMatchObject({
+      type: 'warning',
+      message: en('clearData.failed.message'),
+      detail: en('clearData.failed.detail'),
+      buttons: [en('clearData.failed.ok')]
+    })
+  })
+
+  it('says nothing more after a clearing that worked', async () => {
+    const { actions, asked } = await harness({ answer: press('clearData.everything') })
+    await actions.clearData()
+    expect(asked).toHaveLength(1)
   })
 
   it('offers presets drawn from the inventory, each clearing only what clearing now may choose', () => {

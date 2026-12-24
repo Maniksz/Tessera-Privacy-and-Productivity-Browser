@@ -144,6 +144,7 @@ export class MenuActions<W extends ActionWindow, S extends ClearingSession> {
   /**
    * "Clear Browsing Data…" (R14): asks, then clears at once in the session of the window focused
    * last — in a private window only its own partition, and never a store of the normal profile.
+   * A clearing that failed is said in a second box: the first one promised it.
    */
   async clearData(): Promise<void> {
     const window = this.#lastWindow()
@@ -158,7 +159,18 @@ export class MenuActions<W extends ActionWindow, S extends ClearingSession> {
       })
       const preset = CLEAR_NOW_PRESETS[pressed]
       if (preset === undefined) return
-      await this.#clear(window, preset.categories)
+      try {
+        await this.#clear(window, preset.categories)
+      } catch (error) {
+        console.error('[menu] clearing browsing data failed:', error)
+        await this.#ask(window, {
+          type: 'warning',
+          message: 'clearData.failed.message',
+          detail: 'clearData.failed.detail',
+          buttons: ['clearData.failed.ok'],
+          cancel: 0
+        })
+      }
     })
   }
 

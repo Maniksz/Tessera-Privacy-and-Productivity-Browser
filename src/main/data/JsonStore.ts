@@ -1,7 +1,7 @@
-import { mkdir, readFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { readFile } from 'node:fs/promises'
 import type { z } from 'zod'
-import { removeTempFilesOf, writeFileAtomically } from './atomic-write.js'
+import { removeTempFilesOf } from './atomic-write.js'
+import { DocumentWriter } from './document-writer.js'
 import {
   backupBeforeMigration,
   quarantineCopy,
@@ -142,8 +142,7 @@ export interface JsonStoreDiagnostics {
 export class JsonStore<T> {
   #document: T
   readonly #listeners = new Set<JsonStoreListener<T>>()
-  #writeQueue: Promise<void> = Promise.resolve()
-  #pendingWrite: ReturnType<typeof setTimeout> | null = null
+  readonly #writer: DocumentWriter
   #unreadable: readonly UnreadableEntry[]
   readonly #readOnly: boolean
   /** Set by `abandon`: nothing of this store is written again in this run. */
@@ -164,6 +163,13 @@ export class JsonStore<T> {
     this.diagnostics = diagnostics
     this.#unreadable = unreadable
     this.#readOnly = isReadOnlyLoad(diagnostics.load)
+    this.#writer = new DocumentWriter({
+      filePath: options.filePath,
+      codec: options.codec ?? plainJsonDocumentCodec,
+      snapshot: () => this.#forDisk(this.#document),
+      name: 'store',
+      ...(options.debounceMs === undefined ? {} : { debounceMs: options.debounceMs })
+    })
   }
 
   /**
@@ -288,9 +294,10 @@ export class JsonStore<T> {
     if (rewrite && !store.#readOnly) {
       // One write for everything open decided: the migrated document, the new encoding, the defaults
       // that replace a file now safely copied aside. Awaited, so a caller that reads the file straight
-      // after `open` sees the new form. `flush` reports a failed write rather than throwing, which is
-      // right here too: the old file stays readable and the same decision is made on the next start.
-      await store.flush()
+      // after `open` sees the new form. A failed write is logged and not let out: the old file stays
+      // readable and the same decision is made on the next start, while a full disk that threw here
+      // would keep the browser from starting at all.
+      await store.flush().catch(() => undefined)
     }
     return store
   }
@@ -386,46 +393,28 @@ export class JsonStore<T> {
   }
 
   #scheduleWrite(): void {
-    if (this.#abandoned) return
-    const delay = this.options.debounceMs ?? 250
-    if (delay === 0) {
-      void this.flush()
-      return
-    }
-    if (this.#pendingWrite !== null) clearTimeout(this.#pendingWrite)
-    this.#pendingWrite = setTimeout(() => {
-      this.#pendingWrite = null
-      void this.flush()
-    }, delay)
+    if (!this.#abandoned) this.#writer.schedule()
   }
 
   /**
-   * Writes pending changes and resolves once they are on disk.
+   * True while a change did not reach the disk, so what `get` answers is ahead of the file.
+   *
+   * For a page that has to say so. The next write carries the whole document, and clears this.
+   */
+  get writeFailed(): boolean {
+    return this.#writer.failed
+  }
+
+  /**
+   * Writes pending changes and resolves once they are on disk. Rejects when they are not; the queue
+   * goes on, so a later write can still succeed.
    *
    * A read-only store resolves at once and writes nothing. That is also what keeps the shutdown from
    * waiting on it: a store that will never write has nothing a timeout could be waiting for.
    */
   flush(): Promise<void> {
     if (this.#readOnly || this.#abandoned) return Promise.resolve()
-    if (this.#pendingWrite !== null) {
-      clearTimeout(this.#pendingWrite)
-      this.#pendingWrite = null
-    }
-    const snapshot = this.#forDisk(this.#document)
-    const codec = this.options.codec ?? plainJsonDocumentCodec
-
-    this.#writeQueue = this.#writeQueue.then(async () => {
-      try {
-        await mkdir(dirname(this.options.filePath), { recursive: true })
-        const bytes = await codec.encode(snapshot)
-        // A crash mid-write leaves the previous file intact instead of a
-        // truncated one. See `atomic-write.ts`.
-        await writeFileAtomically(this.options.filePath, bytes, { mode: 0o600 })
-      } catch (error) {
-        console.error(`[store] write to ${this.options.filePath} failed:`, error)
-      }
-    })
-    return this.#writeQueue
+    return this.#writer.flush()
   }
 
   /**
@@ -434,15 +423,17 @@ export class JsonStore<T> {
    *
    * Queued behind the store's own writes rather than run beside them, because removing temporaries
    * while a write is in flight would take the one it is about to rename. Rejects when a copy could not
-   * be removed, so the caller does not report as deleted what is still on disk.
+   * be removed or the file could not be written, so the caller does not report as deleted what is still
+   * on disk. The copies go even when the write failed: they hold the same data.
    */
-  discardCopies(): Promise<void> {
-    void this.flush()
-    const removal = this.#writeQueue.then(() =>
+  async discardCopies(): Promise<void> {
+    const written = this.flush()
+    const removed = this.#writer.enqueue(() =>
       removeCopiesOf(this.options.filePath, this.options.copies)
     )
-    this.#writeQueue = removal.catch(() => undefined)
-    return removal
+    await Promise.allSettled([written, removed])
+    await written
+    await removed
   }
 
   /**
@@ -454,11 +445,8 @@ export class JsonStore<T> {
    */
   abandon(): Promise<void> {
     this.#abandoned = true
-    if (this.#pendingWrite !== null) {
-      clearTimeout(this.#pendingWrite)
-      this.#pendingWrite = null
-    }
-    return this.#writeQueue
+    this.#writer.cancel()
+    return this.#writer.whenIdle()
   }
 
   /** The document as the file gets it: with the unreadable entries back where they were. */

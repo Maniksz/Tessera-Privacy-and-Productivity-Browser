@@ -1,7 +1,7 @@
 import { access, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { SessionStore } from '@main/data/SessionStore.js'
 import { plainJsonDocumentCodec, type DocumentCodec } from '@main/data/JsonStore.js'
 import {
@@ -215,6 +215,19 @@ describe('SessionStore basics', () => {
     store.seal()
     if (plan.kind !== 'restore') throw new Error('expected a restore')
     expect(plan.windows[0]?.tabs.map((tab) => tab.id)).toContain('tab-start')
+  })
+
+  it('starts the run although its launch marker could not be written', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { store } = await openStore({
+      seed: savedFile([SAVED_WINDOW]),
+      settleMs: 60_000,
+      codec: { ...plainJsonDocumentCodec, encode: () => Promise.reject(new Error('disk full')) }
+    })
+    const plan = await store.beginRun(RESTORE)
+    store.seal()
+    expect(plan.kind).toBe('restore')
+    error.mockRestore()
   })
 
   it('binds a recorder to one slot for its lifetime', async () => {

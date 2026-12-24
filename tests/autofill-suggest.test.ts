@@ -185,7 +185,8 @@ function harness(options: HarnessOptions = {}) {
       save: () => 'created',
       neverSaveFor: () => undefined,
       noteUsed: () => undefined
-    })
+    }),
+    flush: () => Promise.resolve()
   }
 
   const service = new AutofillService({
@@ -193,7 +194,8 @@ function harness(options: HarnessOptions = {}) {
     enabled: () => true,
     modeFor: () => state.mode,
     locale: () => 'en',
-    now: () => NOW
+    now: () => NOW,
+    onNotWritten: () => Promise.resolve()
   })
 
   let requests = 0

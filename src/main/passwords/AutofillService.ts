@@ -126,6 +126,8 @@ export interface AutofillVault {
   neverSavedOrigins(): string[]
   compareStored(url: string, username: string, password: string): StoredCredentialState
   writerFor(mode: BrowsingMode): PasswordWriter
+  /** Rejects when what was written last did not reach the disk. */
+  flush(): Promise<void>
 }
 
 export interface AutofillServiceOptions {
@@ -156,6 +158,13 @@ export interface AutofillServiceOptions {
   /** Read per call, so a language change reaches the next form rather than the next restart. */
   readonly locale: () => Locale
   readonly now: () => number
+  /**
+   * An answer on the save bar was accepted and did not reach the disk.
+   *
+   * For browser chrome to say so. The bar is gone by then, and the page it was on must not hear about
+   * the vault at all; see `answerSave`.
+   */
+  readonly onNotWritten: (viewId: number) => Promise<void>
 }
 
 /**
@@ -617,6 +626,7 @@ export class AutofillService {
 
     if (answer === 'never') {
       writer.neverSaveFor(pending.url)
+      if (mode === 'normal') this.#expectWritten(view.id)
       return
     }
     const input: SaveCredentialInput = {
@@ -626,8 +636,22 @@ export class AutofillService {
     }
     // The outcome is deliberately not reported back to the page. "Saved" or "rejected" is
     // information about the vault's contents, and the page is the least trustworthy audience for
-    // it — the passwords tab is where the truth is visible.
+    // it — the passwords tab is where the truth is visible. A disk that refused is said by the
+    // browser itself, because nobody opens that tab to check whether "Save" saved.
     writer.save(input)
+    // A private window's writer keeps nothing, so there is nothing to expect on the disk.
+    if (mode === 'normal') this.#expectWritten(view.id)
+  }
+
+  /** Writes now rather than after the debounce, so a failure is told while the answer is fresh. */
+  #expectWritten(viewId: number): void {
+    this.#options.vault
+      .flush()
+      .catch(() => this.#options.onNotWritten(viewId))
+      .catch((error: unknown) => {
+        // The window can be on its way out while its box is asked for.
+        console.warn('[passwords] the warning about a failed write could not be shown:', error)
+      })
   }
 
   /** Drops everything held for a view. Called when it is destroyed. */

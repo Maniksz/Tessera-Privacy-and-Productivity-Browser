@@ -1,8 +1,8 @@
-import { mkdir, readFile } from 'node:fs/promises'
-import { removeTempFilesOf, writeFileAtomically } from '../data/atomic-write.js'
+import { readFile } from 'node:fs/promises'
+import { removeTempFilesOf } from '../data/atomic-write.js'
+import { DocumentWriter } from '../data/document-writer.js'
 import type { DocumentCodec } from '../data/JsonStore.js'
 import { quarantineCopy } from '../data/quarantine.js'
-import { dirname } from 'node:path'
 import {
   defaultSettings,
   isSettingsKey,
@@ -96,8 +96,7 @@ export class SettingsStore {
    */
   #snapshot: SettingsSnapshot
   readonly #listeners = new Set<SettingsListener>()
-  #writeQueue: Promise<void> = Promise.resolve()
-  #pendingWrite: NodeJS.Timeout | null = null
+  readonly #writer: DocumentWriter
   #quarantinedFile: string | null = null
 
   /**
@@ -117,12 +116,16 @@ export class SettingsStore {
    */
   readonly #unknownValues: Record<string, unknown> = {}
 
-  private constructor(
-    private readonly filePath: string,
-    private readonly codec: SettingsCodec,
-    values: Record<string, unknown>
-  ) {
+  private constructor(filePath: string, codec: SettingsCodec, values: Record<string, unknown>) {
     this.#values = values
+    this.#writer = new DocumentWriter({
+      filePath,
+      codec,
+      // Unknown keys first, so a known key always wins if a newer version ever
+      // renamed something into a name this build owns.
+      snapshot: () => ({ ...this.#unknownValues, ...this.#values }),
+      name: 'settings'
+    })
     this.#snapshot = Object.freeze({ ...values }) as unknown as SettingsSnapshot
   }
 
@@ -257,7 +260,7 @@ export class SettingsStore {
 
     const change: SettingsChange = { changed, snapshot: this.#snapshot }
     if (hasChanges) {
-      this.#scheduleWrite()
+      this.#writer.schedule()
       for (const listener of this.#listeners) {
         try {
           listener(change)
@@ -271,40 +274,15 @@ export class SettingsStore {
     return change
   }
 
-  #scheduleWrite(): void {
-    if (this.#pendingWrite) clearTimeout(this.#pendingWrite)
-    this.#pendingWrite = setTimeout(() => {
-      this.#pendingWrite = null
-      void this.flush()
-    }, 250)
-  }
-
   /**
-   * Writes pending changes and resolves once they are on disk.
+   * Writes pending changes and resolves once they are on disk. Rejects when they are not; the value
+   * in memory stays, and the next write carries it again.
    *
    * Awaited during shutdown: settings written after the process exits are
    * settings lost, the same trap spec 4 flags for delete-on-exit.
    */
   flush(): Promise<void> {
-    if (this.#pendingWrite) {
-      clearTimeout(this.#pendingWrite)
-      this.#pendingWrite = null
-    }
-    // Unknown keys first, so a known key always wins if a newer version ever
-    // renamed something into a name this build owns.
-    const data = { ...this.#unknownValues, ...this.#values }
-    this.#writeQueue = this.#writeQueue.then(async () => {
-      try {
-        await mkdir(dirname(this.filePath), { recursive: true })
-        const bytes = await this.codec.encode(data)
-        // A crash mid-write leaves the previous file intact instead of a
-        // truncated one. See `atomic-write.ts`.
-        await writeFileAtomically(this.filePath, bytes, { mode: 0o600 })
-      } catch (error) {
-        console.error('[settings] write failed:', error)
-      }
-    })
-    return this.#writeQueue
+    return this.#writer.flush()
   }
 }
 

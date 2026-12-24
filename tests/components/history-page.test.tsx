@@ -69,7 +69,7 @@ function installBridge(options: {
           return Promise.resolve({ locale: 'en', messages: {} })
         case 'history:query': {
           const text = (payload as { text?: string } | undefined)?.text
-          if (text === undefined) return Promise.resolve(entries)
+          if (text === undefined) return Promise.resolve([...entries])
           const needle = text.toLowerCase()
           return Promise.resolve(
             entries.filter(
@@ -106,6 +106,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   setBridge(undefined)
 })
 
@@ -165,17 +166,23 @@ describe('a history with entries', () => {
       anything it does not recognise unchanged — so with a full address in hand it announced
       "example.com/deep/page" for both.
     */
-    installBridge({ entries: [visit({ url: 'https://blog.example.com/deep/page', title: 'Deep' })] })
+    installBridge({
+      entries: [visit({ url: 'https://blog.example.com/deep/page', title: 'Deep' })]
+    })
     render(<HistoryPage />)
     await waitFor(() => expect(screen.getByText('Deep')).toBeTruthy())
 
-    expect(screen.getByRole('button', { name: /Remove everything from example\.com$/i })).toBeTruthy()
+    expect(
+      screen.getByRole('button', { name: /Remove everything from example\.com$/i })
+    ).toBeTruthy()
     // And the per-page button still names the page.
     expect(screen.getByRole('button', { name: /Remove Deep from history/i })).toBeTruthy()
   })
 
   it('shows both title and address when they differ', async () => {
-    installBridge({ entries: [visit({ url: 'https://example.com/deep/page', title: 'Deep page' })] })
+    installBridge({
+      entries: [visit({ url: 'https://example.com/deep/page', title: 'Deep page' })]
+    })
     render(<HistoryPage />)
     await waitFor(() => expect(screen.getByText('Deep page')).toBeTruthy())
     expect(screen.getByText('example.com/deep/page')).toBeTruthy()
@@ -217,7 +224,9 @@ describe('searching', () => {
     })
 
     const queries = calls.filter((call) => call.channel === 'history:query')
-    expect(queries.some((call) => (call.payload as { text?: string }).text === 'nothing')).toBe(true)
+    expect(queries.some((call) => (call.payload as { text?: string }).text === 'nothing')).toBe(
+      true
+    )
   })
 
   it('distinguishes "no matches" from "nothing yet"', async () => {
@@ -284,5 +293,30 @@ describe('following an entry', () => {
 
     expect(calls.some((call) => call.channel === 'history:open')).toBe(true)
     expect(calls.some((call) => call.channel === 'nav:navigate')).toBe(false)
+  })
+})
+
+describe('clearing the history', () => {
+  it('says in the user’s language that the disk refused, and lets them try again', async () => {
+    vi.stubGlobal('confirm', () => true)
+    const entries = [visit({ url: 'https://today.example/', title: 'Today page' })]
+    const refuse: Record<string, string> = { 'history:clear': 'ENOSPC: no space left on device' }
+    installBridge({ entries, refuse })
+    render(<HistoryPage />)
+    await waitFor(() => expect(screen.getByText('Today page')).toBeTruthy())
+
+    // The store is empty in memory although the file is not, so the list comes back empty.
+    entries.length = 0
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: /Clear all history/i })
+    fireEvent.click(button)
+    await waitFor(() => expect(screen.getByText(/Not everything could be deleted/)).toBeTruthy())
+    expect(screen.queryByText(/ENOSPC/)).toBeNull()
+    await waitFor(() => expect(screen.queryByText('Today page')).toBeNull())
+    expect(button.disabled).toBe(false)
+
+    delete refuse['history:clear']
+    fireEvent.click(button)
+    await waitFor(() => expect(button.disabled).toBe(true))
+    expect(screen.queryByText(/Not everything could be deleted/)).toBeNull()
   })
 })

@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rmdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -51,9 +51,9 @@ describe('debounced writes', () => {
 })
 
 describe('write failures', () => {
-  it('reports a failed write without taking the process down', async () => {
-    // Settings are not worth crashing a browser over; the in-memory value stays
-    // correct and the next flush can succeed.
+  it('rejects a flush that failed, and keeps the value in memory', async () => {
+    // Whoever waits for the disk has to hear that it said no: a backup would seal the old file, and a
+    // quit would report the change as written.
     const broken: SettingsCodec = {
       encode: () => {
         throw new Error('disk on fire')
@@ -64,10 +64,27 @@ describe('write failures', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
     store.set('appearance.theme', 'dark')
-    await store.flush()
+    await expect(store.flush()).rejects.toThrow('disk on fire')
 
     expect(spy).toHaveBeenCalled()
     expect(store.get('appearance.theme')).toBe('dark')
+    spy.mockRestore()
+  })
+
+  it('writes again once the disk lets it, to a file for the owner only', async () => {
+    const filePath = await tempFile()
+    const store = await SettingsStore.open(filePath)
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // A directory in the file's place: the rename onto it fails on every platform.
+    await mkdir(filePath)
+    store.set('appearance.theme', 'dark')
+    await expect(store.flush()).rejects.toThrow()
+
+    await rmdir(filePath)
+    await store.flush()
+
+    expect((await SettingsStore.open(filePath)).get('appearance.theme')).toBe('dark')
+    if (process.platform !== 'win32') expect((await stat(filePath)).mode & 0o777).toBe(0o600)
     spy.mockRestore()
   })
 

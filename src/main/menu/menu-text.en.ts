@@ -147,6 +147,10 @@ export const en = {
   'clearData.keepHistory': 'Keep History and Downloads List',
   'clearData.cacheOnly': 'Only the Cache',
   'clearData.cancel': 'Cancel',
+  'clearData.failed.message': 'Not everything could be cleared',
+  'clearData.failed.detail':
+    'Some of the browsing data is still there. Check that there is free disk space, then clear it again.',
+  'clearData.failed.ok': 'OK',
   'panic.message': 'Delete all browsing traces and quit {app}?',
   /** What stays is said as plainly as what goes: panic takes traces, not the profile. */
   'panic.detail':
