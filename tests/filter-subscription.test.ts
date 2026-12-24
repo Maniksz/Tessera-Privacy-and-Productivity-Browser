@@ -3,7 +3,11 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FilterListStore } from '@main/privacy/FilterListStore.js'
-import { FilterSubscription } from '@main/privacy/FilterSubscription.js'
+import {
+  FilterSubscription,
+  RETRY_DELAYS_MS,
+  laterUnheld
+} from '@main/privacy/FilterSubscription.js'
 import { defaultSettings, type SettingsSnapshot } from '@shared/settings/definitions.js'
 
 /**
@@ -59,12 +63,38 @@ function fetcherFor(bodies: Record<string, string>): {
 const AD_URL = 'https://lists.example/ads.txt'
 const TRACKER_URL = 'https://lists.example/trackers.txt'
 
+/** The one timer a subscription keeps, run by the test instead of by waiting. */
+class FakeClock {
+  /** Every wait that was asked for, in order. */
+  readonly waits: number[] = []
+  #pending: (() => void) | null = null
+
+  readonly later = (ms: number, run: () => void): (() => void) => {
+    this.waits.push(ms)
+    this.#pending = run
+    return () => {
+      if (this.#pending === run) this.#pending = null
+    }
+  }
+
+  get waiting(): boolean {
+    return this.#pending !== null
+  }
+
+  fire(): void {
+    const run = this.#pending
+    this.#pending = null
+    run?.()
+  }
+}
+
 function subscription(options: {
   lists?: string[]
   enabled?: boolean
   bodies?: Record<string, string>
   now?: () => number
   maxAgeMs?: number
+  clock?: FakeClock
 }): { subject: FilterSubscription; asked: string[] } {
   const { fetchList, asked } = fetcherFor(options.bodies ?? { [AD_URL]: AD_LIST })
   const subject = new FilterSubscription({
@@ -74,6 +104,7 @@ function subscription(options: {
       'privacy.blockerLists': options.lists ?? [AD_URL],
       'privacy.blockerEnabled': options.enabled ?? true
     }),
+    later: (options.clock ?? new FakeClock()).later,
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.maxAgeMs === undefined ? {} : { maxAgeMs: options.maxAgeMs })
   })
@@ -133,6 +164,7 @@ describe('a download that fails', () => {
     let failing = false
     const subject = new FilterSubscription({
       directory,
+      later: new FakeClock().later,
       fetchList: (url) => (failing ? Promise.reject(new Error('offline')) : fetchList(url)),
       getSettings: settingsWith({ 'privacy.blockerLists': [AD_URL] }),
       // Zero max age, so every refresh re-fetches and the second one is guaranteed to try.
@@ -164,6 +196,112 @@ describe('a download that fails', () => {
   })
 })
 
+/**
+ * Seen on a real start: Chromium's network process went down in the second the lists were asked for, all
+ * four failed, and the browser ran without a blocker until it was closed.
+ */
+describe('trying a failed download again', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  })
+
+  it('blocks once a later attempt gets through, without a restart', async () => {
+    const bodies: Record<string, string> = {}
+    const clock = new FakeClock()
+    const { subject } = subscription({ bodies, clock })
+    await subject.start()
+    await subject.whenIdle()
+    expect(blocks(subject, 'https://ads.example/a.js')).toBe(false)
+
+    bodies[AD_URL] = AD_LIST
+    clock.fire()
+    await subject.whenIdle()
+    expect(blocks(subject, 'https://ads.example/a.js')).toBe(true)
+    expect(clock.waiting).toBe(false)
+  })
+
+  it('asks only for the lists that failed', async () => {
+    const clock = new FakeClock()
+    const { subject, asked } = subscription({ lists: [AD_URL, TRACKER_URL], clock })
+    await subject.refresh()
+    asked.length = 0
+    clock.fire()
+    await subject.whenIdle()
+    expect(asked).toEqual([TRACKER_URL])
+  })
+
+  it('waits longer each time, and then keeps to the longest wait', async () => {
+    const clock = new FakeClock()
+    const { subject } = subscription({ bodies: {}, clock })
+    await subject.refresh()
+    for (let attempt = 0; attempt < RETRY_DELAYS_MS.length + 1; attempt += 1) {
+      clock.fire()
+      await subject.whenIdle()
+    }
+    const longest = RETRY_DELAYS_MS.at(-1)
+    expect(clock.waits).toEqual([...RETRY_DELAYS_MS, longest, longest])
+    expect([...RETRY_DELAYS_MS].sort((a, b) => a - b)).toEqual(RETRY_DELAYS_MS)
+  })
+
+  it('starts over with the short wait when somebody asks for a refresh', async () => {
+    const clock = new FakeClock()
+    const { subject } = subscription({ bodies: {}, clock })
+    await subject.refresh()
+    clock.fire()
+    await subject.whenIdle()
+    await subject.refresh()
+    expect(clock.waits).toEqual([RETRY_DELAYS_MS[0], RETRY_DELAYS_MS[1], RETRY_DELAYS_MS[0]])
+  })
+
+  it('stops when the blocker is switched off', async () => {
+    const clock = new FakeClock()
+    const settings = { ...defaultSettings(), 'privacy.blockerLists': [AD_URL] }
+    const { fetchList } = fetcherFor({})
+    const subject = new FilterSubscription({
+      directory,
+      fetchList,
+      getSettings: () => settings,
+      later: clock.later
+    })
+    await subject.refresh()
+    expect(clock.waiting).toBe(true)
+
+    settings['privacy.blockerEnabled'] = false
+    subject.onSettingsChanged({ 'privacy.blockerEnabled': false })
+    await subject.whenIdle()
+    expect(clock.waiting).toBe(false)
+  })
+
+  it('survives a retry that throws outright', async () => {
+    const clock = new FakeClock()
+    const { subject } = subscription({ bodies: {}, clock })
+    await subject.refresh()
+    vi.spyOn(FilterListStore.prototype, 'refresh').mockRejectedValueOnce(new Error('disk gone'))
+    clock.fire()
+    await subject.whenIdle()
+    expect(clock.waiting).toBe(true)
+  })
+
+  it('says in the log what failed and when it tries again', async () => {
+    const { subject } = subscription({ lists: [AD_URL, TRACKER_URL] })
+    await subject.refresh()
+    expect(vi.mocked(console.warn).mock.calls).toEqual([
+      ['[filters] 1 of 2 lists could not be downloaded, next attempt in 5 s:', '404']
+    ])
+  })
+
+  it('does not hold the process open while it waits', () => {
+    const timer = { unref: vi.fn() }
+    const set = vi.spyOn(globalThis, 'setTimeout').mockReturnValue(timer as never)
+    const clear = vi.spyOn(globalThis, 'clearTimeout').mockReturnValue(undefined)
+    const run = vi.fn()
+    laterUnheld(1_000, run)()
+    expect(set).toHaveBeenCalledWith(run, 1_000)
+    expect(timer.unref).toHaveBeenCalledOnce()
+    expect(clear).toHaveBeenCalledWith(timer)
+  })
+})
+
 describe('the user changing their lists', () => {
   it('applies a list added after startup, without a restart', async () => {
     /*
@@ -176,6 +314,7 @@ describe('the user changing their lists', () => {
     const snapshot = { ...defaultSettings() }
     const subject = new FilterSubscription({
       directory,
+      later: new FakeClock().later,
       fetchList,
       getSettings: () => ({ ...snapshot, 'privacy.blockerLists': lists })
     })
@@ -197,6 +336,7 @@ describe('the user changing their lists', () => {
     const snapshot = { ...defaultSettings() }
     const subject = new FilterSubscription({
       directory,
+      later: new FakeClock().later,
       fetchList,
       getSettings: () => ({ ...snapshot, 'privacy.blockerLists': lists })
     })
@@ -254,6 +394,7 @@ describe('starting up', () => {
     const { fetchList } = fetcherFor({ [AD_URL]: AD_LIST })
     const seeded = new FilterSubscription({
       directory,
+      later: new FakeClock().later,
       fetchList,
       getSettings: settingsWith({ 'privacy.blockerLists': [AD_URL] })
     })
@@ -261,6 +402,7 @@ describe('starting up', () => {
 
     const stalled = new FilterSubscription({
       directory,
+      later: new FakeClock().later,
       fetchList: () => new Promise<string>(() => {}),
       getSettings: settingsWith({ 'privacy.blockerLists': [AD_URL] }),
       maxAgeMs: 0
@@ -282,6 +424,7 @@ describe('starting up', () => {
     const snapshot = { ...defaultSettings() }
     const subject = new FilterSubscription({
       directory,
+      later: new FakeClock().later,
       fetchList,
       getSettings: () => ({ ...snapshot, 'privacy.blockerLists': lists })
     })
@@ -381,6 +524,7 @@ describe('how often the lists are compiled', () => {
     const { fetchList, asked } = fetcherFor(bothBodies)
     const subject = new FilterSubscription({
       directory,
+      later: new FakeClock().later,
       fetchList,
       getSettings: () => ({ ...defaultSettings(), 'privacy.blockerLists': lists })
     })
@@ -461,6 +605,7 @@ describe("the user's own rules", () => {
     const { fetchList } = fetcherFor({ [AD_URL]: AD_LIST })
     return new FilterSubscription({
       directory,
+      later: new FakeClock().later,
       fetchList,
       getSettings: settingsWith({ 'privacy.blockerLists': [AD_URL] }),
       userRules: supplier,
@@ -526,6 +671,7 @@ describe('a refresh that throws outright', () => {
     const { fetchList } = fetcherFor({ [AD_URL]: AD_LIST })
     const subject = new FilterSubscription({
       directory: unusable,
+      later: new FakeClock().later,
       fetchList,
       getSettings: settingsWith({ 'privacy.blockerLists': [AD_URL] })
     })
@@ -582,6 +728,7 @@ describe('the cache directory', () => {
     const snapshot = { ...defaultSettings() }
     const subject = new FilterSubscription({
       directory,
+      later: new FakeClock().later,
       fetchList,
       getSettings: () => ({ ...snapshot, 'privacy.blockerLists': lists })
     })

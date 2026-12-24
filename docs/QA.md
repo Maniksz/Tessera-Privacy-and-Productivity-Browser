@@ -158,6 +158,7 @@ tatsächliche Netzwerkverkehr — der einzige Beweis, der zählt.
 | 6.8 | Privates Fenster: Seite besuchen, Fenster schließen, Profilordner prüfen | Keine neuen Dateien |
 | 6.9 | „Beim Beenden löschen" an, beenden, Profilordner prüfen | Ausgewählte Kategorien sind weg |
 | 6.10 | Bestandsprofil mit Element-Regel auf einer `.com.sg`-Seite: zweimal starten (der erste Start lädt die volle Public Suffix List, der zweite spielt sie ein) | Die Regel steht weiter aktiviert in der Liste, wird aber nicht angewendet; das Log nennt sie als zu breit |
+| 6.11 | Ordner `filter-lists` im Profil löschen, WLAN aus, starten, nach einigen Sekunden WLAN an und warten | Das Log nennt die fehlgeschlagenen Listen und den nächsten Versuch (5 s, 30 s, 2 min, 10 min, dann stündlich). Danach blockiert der Blocker ohne Neustart; schon offene Seiten einmal neu laden |
 
 **Zu 6.4:** Der Kill-Switch kennt nur den Proxy, den Tessera verwenden soll. Ein VPN
 des Betriebssystems wird nicht erkannt; ein Test „VPN trennen" prüft ihn nicht. Im

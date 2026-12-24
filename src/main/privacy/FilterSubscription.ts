@@ -22,6 +22,9 @@ import type { FilterStatus } from '@shared/filters/status.js'
  *   - **A failed download must never leave the blocker empty.** `FilterListStore.refresh` keeps the
  *     previous copy on disk when a fetch fails, and this only ever calls `replaceLists` with what
  *     `load` actually returned — so the worst case is stale rules, never none.
+ *   - **A download that failed is tried again.** The one at startup can meet a network that is not there
+ *     yet, and with nothing cached that would be a whole session without a blocker. See
+ *     `RETRY_DELAYS_MS`.
  *   - **A list the user removes has to stop applying**, which means recompiling on a settings change
  *     rather than only at startup.
  *
@@ -29,6 +32,21 @@ import type { FilterStatus } from '@shared/filters/status.js'
  * configuration, not of a window, and a private window that blocked less than a normal one would be
  * both surprising and a way to tell the two apart from the outside.
  */
+
+/**
+ * How long to wait after each failed download before the next attempt; the last wait then repeats.
+ *
+ * Short at first, for a network that comes up a moment after the browser. Hourly in the end, because each
+ * attempt is a request to a third party and an address that no longer exists will not come back sooner.
+ */
+export const RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000, 600_000, 3_600_000]
+
+/** Runs `run` once after `ms` without keeping the process alive for it. Returns what cancels it. */
+export function laterUnheld(ms: number, run: () => void): () => void {
+  const timer = setTimeout(run, ms)
+  timer.unref()
+  return () => clearTimeout(timer)
+}
 
 export interface FilterSubscriptionOptions {
   /** `join(cacheDir(), FILTER_LIST_CACHE_DIRNAME)` at the call site. */
@@ -49,6 +67,8 @@ export interface FilterSubscriptionOptions {
   /** Injected in tests so expiry does not depend on when the test ran. */
   readonly now?: () => number
   readonly maxAgeMs?: number
+  /** The timer behind a retry; `laterUnheld` unless a test runs it by hand. */
+  readonly later?: (ms: number, run: () => void) => () => void
 }
 
 export class FilterSubscription {
@@ -59,6 +79,10 @@ export class FilterSubscription {
   /** The lists whose text is in the engine; fewer than were configured if some could not be read. */
   #loadedUrls: readonly string[] = []
   #lastRefresh: readonly RefreshOutcome[] | null = null
+  readonly #later: (ms: number, run: () => void) => () => void
+  #cancelRetry: (() => void) | null = null
+  /** Retries since the last refresh somebody asked for: the position in `RETRY_DELAYS_MS`. */
+  #retries = 0
 
   /**
    * The selection the engine's rules were compiled from; `null` until the first compile.
@@ -99,6 +123,7 @@ export class FilterSubscription {
   constructor(options: FilterSubscriptionOptions) {
     this.#getSettings = options.getSettings
     this.#userRules = options.userRules ?? ((): string => '')
+    this.#later = options.later ?? laterUnheld
     this.#store = new FilterListStore({
       directory: options.directory,
       fetchList: options.fetchList,
@@ -144,7 +169,10 @@ export class FilterSubscription {
     // The configured lists are read *inside* the chained work rather than here, so a refresh queued
     // behind another one uses the settings as they are when it runs rather than as they were when it
     // was asked for.
-    return this.#enqueue(() => this.#refreshNow())
+    return this.#enqueue(() => {
+      this.#retries = 0
+      return this.#refreshNow()
+    })
   }
 
   /** Runs `work` once everything queued before it has settled. See `#inFlight`. */
@@ -157,9 +185,24 @@ export class FilterSubscription {
   }
 
   async #refreshNow(): Promise<readonly RefreshOutcome[]> {
+    this.#cancelRetry?.()
+    this.#cancelRetry = null
     const urls = this.#configuredLists()
-    const outcomes = await this.#store.refresh(urls)
+    let outcomes: readonly RefreshOutcome[]
+    try {
+      outcomes = await this.#store.refresh(urls)
+    } catch (error) {
+      this.#retryLater('the lists could not be refreshed', String(error))
+      throw error
+    }
     this.#lastRefresh = outcomes
+    const failed = outcomes.filter(({ status }) => status === 'failed')
+    if (failed.length > 0) {
+      this.#retryLater(
+        `${String(failed.length)} of ${String(urls.length)} lists could not be downloaded`,
+        [...new Set(failed.map(({ reason }) => reason))].join(', ')
+      )
+    }
     // Compiling is a hundred and more milliseconds on the main process's own thread, and the refresh
     // after `start()` lands while the first pages load — so not for text the engine already holds.
     //
@@ -171,6 +214,17 @@ export class FilterSubscription {
     )
     if (newText || this.#selectionChanged()) await this.#compileFromCache()
     return outcomes
+  }
+
+  /** Lists already downloaded count as fresh, so the next attempt asks only for the ones that failed. */
+  #retryLater(problem: string, reason: string): void {
+    const delay = RETRY_DELAYS_MS[Math.min(this.#retries, RETRY_DELAYS_MS.length - 1)]!
+    this.#retries += 1
+    console.warn(`[filters] ${problem}, next attempt in ${String(delay / 1000)} s:`, reason)
+    this.#cancelRetry = this.#later(delay, () => {
+      // A failure has been logged and has set the next attempt by the time it arrives here.
+      this.#enqueue(() => this.#refreshNow()).catch(() => undefined)
+    })
   }
 
   /**
