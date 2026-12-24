@@ -303,6 +303,7 @@ export const de = {
     'Das löscht jedes gespeicherte Passwort und beginnt einen leeren Tresor. Speichern legt eine Kopie der verschlüsselten Dateien dorthin, wo du willst — ohne das Master-Passwort nicht lesbar, und nur auf diesem Rechner, falls der Schlüsselspeicher des Systems mit im Spiel war. Fällt dir das Passwort wieder ein, sind die Zugangsdaten wieder da. Alle gespeicherten Passwörter löschen verwirft sie jetzt.',
   'passwords.resetVaultDone': 'Der Tresor wurde gelöscht. Ein neuer, leerer ist angelegt.',
   'passwords.searchPlaceholder': 'Passwörter durchsuchen',
+  'passwords.lockedList': 'Entsperre den Tresor, um deine Passwörter zu sehen.',
   'passwords.empty': 'Noch keine Passwörter gespeichert.',
   'passwords.noMatches': 'Kein Eintrag passt zu {query}.',
   'passwords.username': 'Benutzername',

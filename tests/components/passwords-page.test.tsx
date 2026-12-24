@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/preact'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact'
 import { afterEach, describe, expect, it } from 'vitest'
 import { PasswordsPage } from '@renderer-internal/PasswordsPage.js'
 import { catalogs } from '@shared/i18n/catalog.js'
@@ -31,7 +31,10 @@ const alice: PasswordSummary = {
   lastUsedAt: null
 }
 
-function installBridge(document: Partial<VaultStatus>): void {
+function installBridge(
+  document: Partial<VaultStatus>,
+  credentials: readonly PasswordSummary[] = [alice]
+): void {
   const vault: VaultStatus = {
     protection: 'keystore',
     unlocked: true,
@@ -45,7 +48,7 @@ function installBridge(document: Partial<VaultStatus>): void {
         case 'i18n:getCatalog':
           return Promise.resolve({ locale: 'de', messages: catalogs.de })
         case 'passwords:list':
-          return Promise.resolve({ credentials: [alice], neverSaved: [], vault })
+          return Promise.resolve({ credentials, neverSaved: [], vault })
         default:
           return Promise.reject(new Error(`unexpected channel ${channel}`))
       }
@@ -152,5 +155,41 @@ describe('a key file this version cannot open', () => {
     await rendered({ unlocked: false, unreadable: true })
     expect(screen.getByText(/neu anfangen/)).toBeTruthy()
     expect(screen.getByRole('button', { name: RESET })).toBeTruthy()
+  })
+})
+
+describe('a vault that shows no entries', () => {
+  const EMPTY = 'Noch keine Passwörter gespeichert.'
+  const LOCKED = 'Entsperre den Tresor, um deine Passwörter zu sehen.'
+
+  async function opened(document: Partial<VaultStatus>): Promise<void> {
+    installBridge(document, [])
+    render(<PasswordsPage />)
+    await waitFor(() => expect(screen.getByRole('searchbox')).toBeTruthy())
+  }
+
+  it('does not call a locked one empty', async () => {
+    await opened({ protection: 'keystore+master', unlocked: false })
+    expect(await screen.findByText(LOCKED)).toBeTruthy()
+    expect(screen.queryByText(EMPTY)).toBeNull()
+  })
+
+  it('does not say a search found nothing while it is locked', async () => {
+    await opened({ protection: 'keystore+master', unlocked: false })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'bank' } })
+    expect(await screen.findByText(LOCKED)).toBeTruthy()
+    expect(screen.queryByText(/Kein Eintrag passt/)).toBeNull()
+  })
+
+  it('leaves an unreadable one to its own explanation', async () => {
+    await opened({ unlocked: false, unreadable: true })
+    await screen.findByText(catalogs.de['passwords.unreadableTitle'])
+    expect(screen.queryByText(EMPTY)).toBeNull()
+    expect(screen.queryByText(LOCKED)).toBeNull()
+  })
+
+  it('still says so when an open one is empty', async () => {
+    await opened({ unlocked: true })
+    expect(await screen.findByText(EMPTY)).toBeTruthy()
   })
 })

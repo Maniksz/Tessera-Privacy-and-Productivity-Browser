@@ -423,6 +423,7 @@ export const en = {
     'This deletes every saved password and starts an empty vault. Save keeps a copy of the sealed files where you choose — unreadable without the master password, and only on this computer if the system key store wrapped it, but if the password comes back so do the credentials. Delete all saved passwords discards them now.',
   'passwords.resetVaultDone': 'The vault was deleted. A new, empty one has been started.',
   'passwords.searchPlaceholder': 'Search passwords',
+  'passwords.lockedList': 'Unlock the vault to see your passwords.',
   'passwords.empty': 'No passwords saved yet.',
   'passwords.noMatches': 'No entry matches {query}.',
   'passwords.username': 'User name',
