@@ -728,9 +728,17 @@ export function PasswordsPage(): React.ReactNode {
         </section>
       )}
 
-      {loaded && visible.length === 0 && (
+      {/*
+        A closed vault hands out no entries, which says nothing about how many it holds. Calling it empty, or
+        a search in it fruitless, reads as lost passwords. An unreadable one has said its piece above.
+      */}
+      {loaded && visible.length === 0 && !vault.unreadable && (
         <p className="passwords__empty">
-          {query === '' ? t('passwords.empty') : t('passwords.noMatches', { query })}
+          {!vault.unlocked
+            ? t('passwords.lockedList')
+            : query === ''
+              ? t('passwords.empty')
+              : t('passwords.noMatches', { query })}
         </p>
       )}
 
