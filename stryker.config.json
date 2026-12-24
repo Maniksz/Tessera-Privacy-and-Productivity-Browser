@@ -92,6 +92,7 @@
     "src/main/data/store-load.ts",
     "src/main/data/quarantine.ts",
     "src/main/data/JsonStore.ts",
+    "src/main/data/document-writer.ts",
 
     "src/shared/favicons/model.ts",
     "src/shared/thumbnails/model.ts",

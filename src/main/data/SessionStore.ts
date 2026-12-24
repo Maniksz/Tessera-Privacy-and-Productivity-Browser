@@ -193,6 +193,9 @@ export class SessionStore {
    * would be written by every launch that survives and by none that does not, which is
    * precisely backwards.
    *
+   * A write that fails is logged and the restore goes on: this launch then does not count, but
+   * the alternative on a full disk is a browser that does not start.
+   *
    * Called exactly once per process, before any window exists.
    *
    * `arrangedTabIds` are the tabs the arrangements file seats, read before anything reconciles
@@ -206,7 +209,7 @@ export class SessionStore {
     const plan = planRestore(this.#store.get(), settings, arrangedTabIds)
     const restoring = plan.kind === 'restore'
     this.#write((document) => startedRun(document, restoring))
-    await this.#store.flush()
+    await this.#store.flush().catch(() => undefined)
     if (restoring) this.#scheduleSettle()
     return plan
   }

@@ -2,7 +2,7 @@ import * as nodeFs from 'node:fs/promises'
 import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { z } from 'zod'
 import {
   JsonStore,
@@ -273,7 +273,7 @@ describe('JsonStore', () => {
     const store = await open(await tempPath(), broken)
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
     store.update((doc) => ({ ...doc, items: ['a'] }))
-    await store.flush()
+    await expect(store.flush()).rejects.toThrow('encode failed')
     expect(store.get().items).toEqual(['a'])
     spy.mockRestore()
   })
@@ -866,6 +866,74 @@ describe('JsonStore removing its copies', () => {
     store.update((doc) => ({ ...doc, items: ['after'] }))
     await store.flush()
     expect(JSON.parse(await readFile(filePath, 'utf8'))).toEqual({ version: 1, items: ['after'] })
+  })
+})
+
+describe('JsonStore when the disk refuses', () => {
+  let error: MockInstance<typeof console.error>
+  beforeEach(() => {
+    error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  })
+  afterEach(() => {
+    error.mockRestore()
+  })
+
+  it('rejects a flush that did not reach the disk, and writes again once it can', async () => {
+    const filePath = await tempPath()
+    const store = await JsonStore.open<Doc>({
+      filePath,
+      schema: docSchema,
+      fallback,
+      migrations: [],
+      criticality: 'degradable',
+      debounceMs: 60_000
+    })
+    // A directory in the file's place: the rename onto it fails on every platform, and as root too.
+    await mkdir(filePath)
+    store.update((doc) => ({ ...doc, items: ['a'] }))
+
+    await expect(store.flush()).rejects.toThrow()
+    expect(store.writeFailed).toBe(true)
+    expect(store.get().items).toEqual(['a'])
+
+    await nodeFs.rmdir(filePath)
+    await store.flush()
+    expect(store.writeFailed).toBe(false)
+    expect(JSON.parse(await readFile(filePath, 'utf8'))).toEqual({ version: 1, items: ['a'] })
+  })
+
+  it('does not report the copies as gone when the file could not be emptied, but removes them', async () => {
+    const filePath = await tempPath()
+    const store = await open(filePath)
+    await mkdir(filePath)
+    await writeFile(`${filePath}.v1.bak`, 'older')
+
+    await expect(store.discardCopies()).rejects.toThrow()
+
+    expect(await listing(filePath)).toEqual([basename(filePath)])
+  })
+
+  it('opens although the rewrite it decided on fails', async () => {
+    const filePath = await tempPath()
+    await writeFile(filePath, JSON.stringify({ version: 1, items: ['a'] }))
+    const codec: DocumentCodec = {
+      ...versionedCodec(),
+      encode: () => Promise.reject(failure('ENOSPC'))
+    }
+
+    const store = await open(filePath, codec)
+
+    expect(store.get().items).toEqual(['a'])
+    expect(store.writeFailed).toBe(true)
+    // The old form, still readable at the next start.
+    expect(JSON.parse(await readFile(filePath, 'utf8'))).toEqual({ version: 1, items: ['a'] })
+  })
+
+  it('creates its file for the owner only', async () => {
+    const filePath = await tempPath()
+    const store = await open(filePath)
+    await store.flush()
+    if (posixModes) expect((await stat(filePath)).mode & 0o777).toBe(0o600)
   })
 })
 
