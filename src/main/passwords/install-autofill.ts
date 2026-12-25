@@ -1,5 +1,13 @@
-import { app, type Event, type InputEvent, type IpcMainEvent, type WebContents } from 'electron'
-import type { Locale } from '@shared/i18n/catalog.js'
+import {
+  app,
+  dialog,
+  type Event,
+  type InputEvent,
+  type IpcMainEvent,
+  type MessageBoxOptions,
+  type WebContents
+} from 'electron'
+import { translate, type Locale } from '@shared/i18n/catalog.js'
 import type { AutofillKeyState } from '@shared/passwords/model.js'
 import type { Rect } from '@shared/ui/anchor.js'
 import type { BrowserWindowController } from '../browser/BrowserWindowController.js'
@@ -122,6 +130,24 @@ export interface AutofillParts {
 }
 
 /**
+ * Tells the user that an answer on the save bar did not reach the disk.
+ *
+ * A native box: the save bar is gone by now, and the page it was on must not learn of the vault.
+ */
+async function warnNotWritten(
+  window: BrowserWindowController | undefined,
+  locale: Locale
+): Promise<void> {
+  const options: MessageBoxOptions = {
+    type: 'warning',
+    message: translate(locale, 'passwords.notWritten')
+  }
+  await (window === undefined
+    ? dialog.showMessageBox(options)
+    : dialog.showMessageBox(window.window, options))
+}
+
+/**
  * Starts answering autofill messages, and returns what the rest of the core holds of it.
  *
  * Installed once for the application, not once per session. Everything Electron-shaped autofill
@@ -152,8 +178,6 @@ export function installAutofill(deps: {
   /** `passwords.autofill`, per call, so switching it off reaches the form already on screen. */
   readonly enabled: () => boolean
   readonly locale: () => Locale
-  /** Tells the user that an answer on the save bar did not reach the disk. */
-  readonly warnNotWritten: (window: BrowserWindowController | undefined) => Promise<void>
 }): AutofillParts {
   const { vault, windows } = deps
   const service = new AutofillService({
@@ -167,7 +191,7 @@ export function installAutofill(deps: {
     locale: deps.locale,
     now: () => Date.now(),
     onNotWritten: (viewId) => {
-      return deps.warnNotWritten(windows()?.controllerForWebContents(viewId))
+      return warnNotWritten(windows()?.controllerForWebContents(viewId), deps.locale())
     }
   })
   const suggest = new AutofillSuggest({
