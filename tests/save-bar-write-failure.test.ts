@@ -104,7 +104,7 @@ async function signInPage(): Promise<Fixture> {
   const tab: Fixture['tab'] = { window: controller as BrowserWindowController }
   installAutofill({
     vault,
-    prompt: { requestUnlock: () => undefined } as never,
+    prompt: { requestUnlock: vi.fn() },
     windows: () => ({ controllers: [], controllerForWebContents: () => tab.window }),
     enabled: () => true,
     locale: () => 'de'
