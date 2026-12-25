@@ -1138,20 +1138,34 @@ describe('an operation that something else interrupts', () => {
     /*
       The last window closing within the half-second after the password was typed. The lock found
       nothing to let go of, and the unlock then opened a vault with no window left in front of it.
+
+      The lock is asked for from inside the unlock, where the key store is read right before the
+      stretching starts. Merely calling it afterwards let a slow machine finish the unlock first.
     */
     const where = await profile()
     const safeStorage = fakeKeystore()
     await seedMasterProtected({ profile: where, safeStorage, masterPassword: MASTER })
-    const { vault } = await openVault({ profile: where, safeStorage })
+    const before = await readFile(where.keyFilePath)
+    const locks: Promise<void>[] = []
+    const { vault } = await openVault({
+      profile: where,
+      safeStorage: {
+        ...safeStorage,
+        decryptString: (encrypted) => {
+          if (locks.length === 0) locks.push(vault.lock())
+          return safeStorage.decryptString(encrypted)
+        }
+      }
+    })
 
     const unlocking = vault.unlock(MASTER)
     // Queued behind the unlock and asked for before the lock, so it must not write a key file either.
     const changing = vault.setMasterPassword({ current: MASTER, next: NEXT_MASTER })
-    const before = await readFile(where.keyFilePath)
-    await vault.lock()
 
     expect(await unlocking).toBe('locked')
     expect(await changing).toBe('locked')
+    expect(locks).toHaveLength(1)
+    await locks[0]
     expect(vault.isUnlocked()).toBe(false)
     expect((await readFile(where.keyFilePath)).equals(before)).toBe(true)
     // Only what was asked for before the lock is refused.
