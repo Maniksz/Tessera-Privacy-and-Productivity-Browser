@@ -56,7 +56,7 @@
     "@vitest/eslint-plugin": "^1.6.24",
     "electron": "^43.10.1",
     "electron-builder": "^26.15.3",
-    "electron-vite": "^5.0.0",
+    "electron-vite": "^6.0.0",
     "eslint": "^10.8.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "happy-dom": "^20.11.1",
